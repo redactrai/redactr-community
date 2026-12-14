@@ -40,10 +40,10 @@ func notSecret(key, v string) bool {
 // trimQuote leaves a closing quote out of a match.
 func trimQuote(v string) int { return len(strings.TrimRight(v, "\"'`")) }
 
-// urlPassword rejects "5173/@vite/client": digits then "/" are a port and a
-// path that contains "@", not a password.
+// urlPassword rejects "5173/@vite/client" and "8080?from=@a": digits then "/",
+// "?" or "#" are a port and a path or query that contains "@", not a password.
 func urlPassword(v string) int {
-	if rest := strings.TrimLeft(v, "0123456789"); len(rest) < len(v) && strings.HasPrefix(rest, "/") {
+	if rest := strings.TrimLeft(v, "0123456789"); len(rest) < len(v) && rest != "" && strings.IndexByte("/?#", rest[0]) >= 0 {
 		return 0
 	}
 	return len(v)

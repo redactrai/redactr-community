@@ -1,6 +1,10 @@
 package scanner
 
-import "regexp"
+import (
+	"regexp"
+	"slices"
+	"sort"
+)
 
 // PatternDef pairs a human-readable label with a regex pattern string.
 type PatternDef struct {
@@ -87,8 +91,8 @@ func DefaultPatterns() []PatternDef {
 		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote},
 		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`},
 		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|rediss?|amqps?)://(?:[^\s"]*@)?[^\s"<>]+`},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^\s/:@"]+:(?P<v>[^\s"]+)@`, Accept: urlPassword},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^\s/:@"]{12,})@`},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^\s/:@"?#]+:(?P<v>[^\s"]+)@`, Accept: urlPassword},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^\s/:@"?#]{12,})@`},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`},
 		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue},
 		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:password|passwd|pwd|_pass\b)["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{4,})`, Accept: secretValue},
@@ -173,16 +177,11 @@ func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
 		}
 	}
 
-	// Append entropy findings that do not overlap any regex finding.
+	// Append entropy findings that do not overlap any regex finding. Entropy
+	// tokens never overlap each other, so only the regex findings count.
+	regexSpans := indexIntervals(findings, func(Finding) bool { return true })
 	for _, ef := range entropyFindings(text) {
-		overlaps := false
-		for _, rf := range findings {
-			if ef.Start < rf.End && rf.Start < ef.End {
-				overlaps = true
-				break
-			}
-		}
-		if !overlaps {
+		if regexSpans.maxEnd(ef.End-1) <= ef.Start {
 			findings = append(findings, ef)
 		}
 	}
@@ -191,25 +190,48 @@ func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
 	// so e.g. AWS_ACCESS_KEY_ID=AKIA... keeps the precise AWS-ACCESS-KEY label.
 	// A wider catch-all stays: dropping it would leak the rest of the value.
 	generic := map[string]bool{"ENV-SECRET": true, "GENERIC-SECRET": true}
+	specific := indexIntervals(findings, func(f Finding) bool { return !generic[f.Label] })
 	var kept []Finding
 	for _, fd := range findings {
-		if generic[fd.Label] {
-			swallowed := false
-			for _, other := range findings {
-				if generic[other.Label] {
-					continue
-				}
-				if other.Start <= fd.Start && fd.End <= other.End {
-					swallowed = true
-					break
-				}
-			}
-			if swallowed {
-				continue
-			}
+		if generic[fd.Label] && specific.maxEnd(fd.Start) >= fd.End {
+			continue
 		}
 		kept = append(kept, fd)
 	}
 
 	return &ScanResult{Findings: kept}, nil
+}
+
+// intervals answers "how far does anything starting at or before x reach" in
+// O(log n). Comparing every pair of findings is quadratic on large inputs.
+type intervals struct {
+	starts []int // sorted
+	ends   []int // ends[i] is the largest End among starts[0..i]
+}
+
+func indexIntervals(findings []Finding, use func(Finding) bool) intervals {
+	var sel [][2]int
+	for _, f := range findings {
+		if use(f) {
+			sel = append(sel, [2]int{f.Start, f.End})
+		}
+	}
+	slices.SortFunc(sel, func(a, b [2]int) int { return a[0] - b[0] })
+	iv := intervals{starts: make([]int, len(sel)), ends: make([]int, len(sel))}
+	reach := 0
+	for i, s := range sel {
+		reach = max(reach, s[1])
+		iv.starts[i], iv.ends[i] = s[0], reach
+	}
+	return iv
+}
+
+// maxEnd returns the largest End of the intervals that start at or before x,
+// or -1 if there is none.
+func (iv intervals) maxEnd(x int) int {
+	i := sort.SearchInts(iv.starts, x+1)
+	if i == 0 {
+		return -1
+	}
+	return iv.ends[i-1]
 }

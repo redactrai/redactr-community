@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -104,6 +105,24 @@ func (r *redactor) replace(n *node, s string) {
 	r.edits = append(r.edits, edit{n.start, n.end, bytes.TrimRight(buf.Bytes(), "\n")})
 }
 
+// isBase64DataURL reports whether s is a data URL whose whole payload is base64.
+// The prefix alone proves nothing: plain text can follow it.
+func isBase64DataURL(s string) bool {
+	if !strings.HasPrefix(s, "data:") {
+		return false
+	}
+	head, _, found := strings.Cut(s[:min(len(s), 200)], ",")
+	if !found || !strings.HasSuffix(head, ";base64") {
+		return false
+	}
+	payload := s[len(head)+1:]
+	if _, err := base64.StdEncoding.DecodeString(payload); err == nil {
+		return true
+	}
+	_, err := base64.RawStdEncoding.DecodeString(payload) // no padding
+	return err == nil
+}
+
 // str redacts one string value. key, when set, is its member name in tool data:
 // it gives keyword rules their context ({"password": "..."}).
 func (r *redactor) str(n *node, key string) {
@@ -113,7 +132,7 @@ func (r *redactor) str(n *node, key string) {
 		return
 	}
 	// Inline binary (images, audio, PDFs) cannot be scanned as text.
-	if strings.HasPrefix(s, "data:") && strings.Contains(s[:min(len(s), 100)], ";base64,") {
+	if isBase64DataURL(s) {
 		return
 	}
 	spans := r.find(s)
@@ -173,7 +192,7 @@ var structural = map[string]bool{
 	"tool_use_id": true, "tool_call_id": true, "call_id": true, "file_id": true, "tool_id": true,
 	"caller": true, "server_name": true, "namespace": true, "encrypted_index": true,
 	"cache_control": true, "signature": true, "thoughtSignature": true, "thought_signature": true,
-	"encrypted_content": true, "media_type": true, "mime_type": true, "mimeType": true,
+	"encrypted_content": true, "reasoning_opaque": true, "media_type": true, "mime_type": true, "mimeType": true,
 	"content_type": true, "format": true, "detail": true,
 	"image_url": true, "url": true, "uri": true, "file_uri": true, "fileUri": true,
 	"tools": true, "input_schema": true, "output_schema": true, "parameters": true, "schema": true,
@@ -199,8 +218,9 @@ func (r *redactor) content(n *node) {
 		return
 	}
 	// Signed or encrypted reasoning: any change makes the provider reject it.
-	switch n.text("type") {
-	case "thinking", "redacted_thinking", "reasoning":
+	switch t := n.text("type"); {
+	case t == "thinking", t == "redacted_thinking", t == "reasoning",
+		strings.HasPrefix(t, "reasoning."): // reasoning_details entries
 		return
 	}
 	binary := n.text("type") == "base64" || n.field("mimeType") != nil || n.field("mime_type") != nil || audioFormats[n.text("format")]

@@ -120,3 +120,38 @@ func TestHandleBody_ToolInputKeyContext(t *testing.T) {
 		t.Errorf("got %s", out)
 	}
 }
+
+// Opaque reasoning blobs are signed or encrypted: any edit breaks the request.
+func TestHandleBody_OpaqueReasoningUntouched(t *testing.T) {
+	const opaque = "f3Kq9zR2pX7wL4mN8vC1bH6tY0sD5gJ2aE4uI9o"
+	body := `{"messages":[{"role":"assistant","content":"ok","reasoning_opaque":"` + opaque + `",` +
+		`"reasoning_details":[{"type":"reasoning.encrypted","data":"` + opaque + `"},` +
+		`{"type":"reasoning.text","text":"` + opaque + `","signature":"x"}]}]}`
+	if out := redactBody(t, body); out != body {
+		t.Errorf("opaque blob was rewritten:\n%s", out)
+	}
+}
+
+// Only a real base64 payload is skipped, not every string with that prefix.
+func TestHandleBody_DataURL(t *testing.T) {
+	const key = "AKIAIOSFODNN7EXAMPLE"
+	for _, content := range []string{
+		"data:x;base64, " + key,
+		"data:x;base64,abcd " + key,
+		"data:text/plain;base64,\n" + key + " is my key",
+	} {
+		if out := redactBody(t, userMsg(t, content)); strings.Contains(out, key) {
+			t.Errorf("leaked: %q -> %s", content, out)
+		}
+	}
+	for _, content := range []string{
+		"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ+" + key + "AA=",
+		"data:image/png;base64,iVBORw0KGgo\r\n" + key,
+		"data:text/plain;charset=utf-8;base64," + key + "AB",
+	} {
+		body := userMsg(t, content)
+		if out := redactBody(t, body); out != body {
+			t.Errorf("base64 payload was rewritten: %s", out)
+		}
+	}
+}

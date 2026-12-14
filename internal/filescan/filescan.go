@@ -4,7 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
+	"sort"
 
 	"github.com/redactrai/redactr-community/internal/scanner"
 )
@@ -41,12 +41,25 @@ func looksBinary(b []byte) bool {
 	return false
 }
 
-// lineOf returns the 1-based line number of byte offset off in s.
-func lineOf(s string, off int) int {
-	if off > len(s) {
-		off = len(s)
+// lineBreaks returns the byte offset of every newline in s. A search in it gives
+// the line of an offset without reading the file again for each finding.
+func lineBreaks(s string) []int {
+	var out []int
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\n' {
+			out = append(out, i)
+		}
 	}
-	return strings.Count(s[:off], "\n") + 1
+	return out
+}
+
+// isLockFile reports generated files whose checksums a rewrite would break.
+func isLockFile(path string) bool {
+	switch filepath.Base(path) {
+	case "go.sum", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock":
+		return true
+	}
+	return false
 }
 
 // walk calls fn for every text file under root that is safe to read and rewrite.
@@ -90,12 +103,14 @@ func walk(root string, fn func(path string, b []byte)) error {
 func Scan(root string, sc *scanner.RegexScanner) ([]Finding, error) {
 	var out []Finding
 	err := walk(root, func(path string, b []byte) {
-		res, err := sc.Scan(string(b))
+		text := string(b)
+		res, err := sc.Scan(text)
 		if err != nil {
 			return
 		}
+		breaks := lineBreaks(text)
 		for _, f := range res.Findings {
-			out = append(out, Finding{Path: path, Line: lineOf(string(b), f.Start), Label: f.Label})
+			out = append(out, Finding{Path: path, Line: sort.SearchInts(breaks, f.Start) + 1, Label: f.Label})
 		}
 	})
 	return out, err
@@ -124,7 +139,11 @@ func RedactTree(root string, sc *scanner.RegexScanner, report func(path string, 
 }
 
 // RedactFile rewrites path in place with secrets redacted. Returns count redacted.
+// It leaves lock files unchanged; Scan still reports them.
 func RedactFile(path string, sc *scanner.RegexScanner) (int, error) {
+	if isLockFile(path) {
+		return 0, nil
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err

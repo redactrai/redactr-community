@@ -208,3 +208,67 @@ func TestRedact_PortAndAtPathIsNotCredential(t *testing.T) {
 		t.Errorf("leaked: %q -> %q", in, out)
 	}
 }
+
+// A key, token or secret on the line outweighs the word next to the ID.
+func TestRedact_HexAndUUIDNearKeyWords(t *testing.T) {
+	const hex = "9f2c4a7e1b8d3f6a0c5e9b2d7f4a1c8e3b6d0f5a"
+	const uuid = "7f3d9a2c-4b8e-41f6-9c0d-5a2e8b1f6c3d"
+	s := New()
+	for _, secret := range []string{hex, uuid} {
+		for _, in := range []string{
+			"deploy key for the build: " + secret,
+			"session key " + secret,
+			"apiKey for this request " + secret,
+			"TOKEN for session: " + secret,
+			"secrets of build " + secret,
+			"request " + secret + " is the token",
+			// The identifier word must be next to the value.
+			"the build uses " + secret,
+			"session credential " + secret,
+			"APIKey for request " + secret,
+			"API_KEY for request " + secret,
+			"accesstoken for request " + secret,
+			"client_secret for request " + secret,
+		} {
+			if out, _, _ := s.Redact(in); strings.Contains(out, secret) {
+				t.Errorf("leaked: %q -> %q", in, out)
+			}
+		}
+		for _, in := range []string{
+			"HEAD is now at " + secret,
+			"request " + secret + " failed in keyword search",
+			"trace_id=" + secret + " tokenizer timeout",
+			"keyboard request " + secret,
+			`"sha": "` + secret + `"`,
+			"the api key is old.\ncommit " + secret,
+		} {
+			if out, _, _ := s.Redact(in); out != in {
+				t.Errorf("identifier redacted: %q -> %q", in, out)
+			}
+		}
+	}
+}
+
+// "?" and "#" end the host part of a URL, so they are not part of a user name.
+func TestRedact_URLQueryIsNotUserinfo(t *testing.T) {
+	s := New()
+	for _, in := range []string{
+		"https://example.com?from=@alice",
+		"https://example.com#section-two@alice",
+		"https://example.com:8080?from=@alice",
+		"https://example.com:8080#from=@alice",
+	} {
+		if out, _, _ := s.Redact(in); out != in {
+			t.Errorf("false positive: %q -> %q", in, out)
+		}
+	}
+	for _, in := range []string{
+		"https://bot:Zq8%3Fw%23Xv2LmT@git.example.com/r.git",
+		"https://bot:pa?Zq8wXv2LmT@git.example.com/r.git",
+		"https://bot:pa#Zq8wXv2LmT@git.example.com/r.git",
+	} {
+		if out, _, _ := s.Redact(in); strings.Contains(out, "Zq8wXv2LmT") || strings.Contains(out, "Xv2LmT") {
+			t.Errorf("leaked: %q -> %q", in, out)
+		}
+	}
+}

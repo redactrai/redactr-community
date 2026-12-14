@@ -138,9 +138,11 @@ var (
 	wordRe = regexp.MustCompile(`^(?:(?:[a-z]+|[A-Z][a-z]{2,}|Id|Of|To|In|On|Is|At|By)(?:[A-Z][a-z]{2,}|Id|Of|To|In|On|Is|At|By|[A-Z]{2,})*(?:[A-Z]?[0-9]{1,2})?|[A-Z]+[0-9]{0,2}|[a-z]{1,3}[0-9]{1,4}|[0-9]{1,6})$`)
 	// The words inside a piece, split at case changes.
 	letterRunRe = regexp.MustCompile(`[A-Z]?[a-z]+|[A-Z]+`)
+	// A word that names a credential, such as apiKey or accesstoken.
+	secretWordRe = regexp.MustCompile(`(?i)(?:key|token|secret)s?$`)
 )
 
-// Words that, shortly before a hex ID or UUID, show that it is an identifier.
+// Words that, directly before a hex ID or UUID, show that it is an identifier.
 var identifierWords = map[string]bool{
 	"commit": true, "commits": true, "sha": true, "rev": true, "merge": true, "merged": true,
 	"head": true, "parent": true, "request": true, "trace": true, "session": true,
@@ -148,22 +150,36 @@ var identifierWords = map[string]bool{
 }
 
 const (
-	contextLen    = 40 // bytes before an ID that can name it
+	contextLen    = 40 // bytes on each side of an ID that can name it
 	maxWordLen    = 30
 	maxConsonants = 6 // "strengths" has five in a row
 )
 
-// identifierContext reports whether the end of before, on its last line, names
-// an identifier. Without that, a hex string or UUID can be an API key.
-func identifierContext(before string) bool {
-	before = before[max(len(before)-contextLen, 0):]
+// identifierContext reports whether text[start:end] is named as an identifier:
+// an identifier word stands directly before it, and no key, token or secret is
+// near it on the line. Without that, a hex string or UUID can be an API key.
+func identifierContext(text string, start, end int) bool {
+	before := text[max(start-contextLen, 0):start]
 	before = before[strings.LastIndexByte(before, '\n')+1:]
-	for _, w := range letterRunRe.FindAllString(before, -1) {
-		if identifierWords[strings.ToLower(w)] {
-			return true
+	after, _, _ := strings.Cut(text[end:min(end+contextLen, len(text))], "\n")
+	// Whole letter runs, matched at the end: APIKey and apikey count, keyword
+	// and tokenizer do not.
+	for _, w := range strings.FieldsFunc(before+" "+after, func(r rune) bool { return !isASCIILetter(r) }) {
+		if secretWordRe.MatchString(w) {
+			return false
 		}
 	}
-	return false
+	lead := strings.TrimRight(before, " \t\"'`:=#/([{<")
+	if strings.HasSuffix(lead, "HEAD is now at") { // git checkout and reset
+		return true
+	}
+	last := lead[len(strings.TrimRightFunc(lead, isASCIILetter)):]
+	words := letterRunRe.FindAllString(last, -1) // splits sessionId
+	return len(words) > 0 && identifierWords[strings.ToLower(words[len(words)-1])]
+}
+
+func isASCIILetter(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
 }
 
 // pronounceable reports whether the letters of piece can be words. Random
@@ -191,7 +207,7 @@ func pronounceable(piece string) bool {
 func looksLikeCode(text string, start, end int) bool {
 	rest := []byte(text[start:end])
 	for _, m := range identifierRe.FindAllStringIndex(text[start:end], -1) {
-		if identifierContext(text[:start+m[0]]) {
+		if identifierContext(text, start+m[0], start+m[1]) {
 			for i := m[0]; i < m[1]; i++ {
 				rest[i] = '/' // a separator: nothing left to check
 			}

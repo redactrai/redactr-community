@@ -80,3 +80,49 @@ func TestScanAndRedact_symlinkRoot(t *testing.T) {
 		}
 	}
 }
+
+// Lock files hold checksums that a rewrite breaks. Scan still reports them.
+func TestRedactTree_keepsLockFiles(t *testing.T) {
+	const secret = "DB_PASSWORD=sup3rs3cretval123\n"
+	tmp := t.TempDir()
+	locks := []string{"go.sum", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock"}
+	for _, name := range locks {
+		if err := os.WriteFile(filepath.Join(tmp, name), []byte(secret), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roots := []string{tmp, filepath.Join(tmp, "go.sum")} // a named lock file too
+	for _, root := range roots {
+		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {})
+		if err != nil || n != 0 {
+			t.Errorf("redact %s: n=%d err=%v", root, n, err)
+		}
+	}
+	for _, name := range locks {
+		if b, _ := os.ReadFile(filepath.Join(tmp, name)); string(b) != secret {
+			t.Errorf("%s was rewritten: %q", name, b)
+		}
+	}
+	if found, err := filescan.Scan(tmp, scanner.New()); err != nil || len(found) < len(locks) {
+		t.Errorf("scan must report lock files: %v %v", found, err)
+	}
+}
+
+func TestScan_lineNumbersAndManyFindings(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "big.env")
+	const lines = 1 << 14
+	if err := os.WriteFile(p, []byte(strings.Repeat("token=Ab1000000001\n", lines)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	found, err := filescan.Scan(p, scanner.New())
+	if err != nil || len(found) == 0 {
+		t.Fatal(len(found), err)
+	}
+	perLine := map[int]int{}
+	for _, f := range found {
+		perLine[f.Line]++
+	}
+	if len(perLine) != lines || perLine[1] == 0 || perLine[lines] != perLine[1] {
+		t.Errorf("wrong line numbers: %d lines, first %d, last %d", len(perLine), perLine[1], perLine[lines])
+	}
+}
