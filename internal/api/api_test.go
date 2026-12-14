@@ -217,3 +217,17 @@ func TestHealth(t *testing.T) {
 		t.Fatalf("got %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body)
 	}
 }
+
+func TestAnalyze_KeepsContainedWithHigherScore(t *testing.T) {
+	// A sure finding must not vanish into a weaker, wider one: a score
+	// threshold on the caller's side would then drop both.
+	h := New(fake{findings: []detect.Finding{
+		span(0, 9, "X", 0.6),
+		span(1, 8, "X", 0.5), // lower: dropped
+		span(2, 6, "X", 1),   // higher than every container: stays
+		span(3, 5, "X", 1),   // equal to the one above: dropped
+		span(3, 4, "X", 0.6), // lower than a container: dropped
+	}})
+	analyze(t, h, `{"text":"123456789","language":"en"}`, 200,
+		`[{"entity_type":"X","start":0,"end":9,"score":0.6},{"entity_type":"X","start":2,"end":6,"score":1}]`)
+}

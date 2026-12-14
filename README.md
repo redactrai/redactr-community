@@ -72,6 +72,10 @@ If LiteLLM runs in a container, use the address of the service on the container 
 **Required:** set `output_parse_pii: true` or `pii_entities_config` in the guardrail. Without one of
 these, LiteLLM sends the text **unmasked** to the model when the service returns an error or is down.
 
+`/analyze` accepts `ad_hoc_recognizers`. Their regular expressions use
+[Go syntax](https://pkg.go.dev/regexp/syntax): no look-around, and the classes `\w`, `\d` and `\b` match
+**ASCII only**. For other letters and digits, use `\p{L}` and `\p{N}`. `deny_list` words are not affected.
+
 ## Privacy
 Your code, traffic, and redacted values **never** leave your machine. The only thing that
 can leave is **opt-in, anonymous** telemetry (off by default): a random session id, app

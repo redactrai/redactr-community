@@ -105,7 +105,8 @@ func (s *server) analyze(w http.ResponseWriter, r *http.Request) {
 }
 
 // dropContained sorts by start and drops each result that lies inside another
-// result of the same type. Of identical spans, the highest score stays.
+// result of the same type, unless its score is higher than that of every such
+// container. Of identical spans, the highest score stays.
 func dropContained(all []result) []result {
 	slices.SortFunc(all, func(a, b result) int {
 		return cmp.Or(
@@ -115,12 +116,17 @@ func dropContained(all []result) []result {
 			cmp.Compare(b.Score, a.Score),
 		)
 	})
-	furthest := map[string]int{} // per type, the largest end kept so far
+	// Per type, the kept results that can still contain a later one. Results of
+	// one score share an entry, so a list is as long as the number of scores.
+	open := map[string][]result{}
 	return slices.DeleteFunc(all, func(x result) bool {
-		if end, ok := furthest[x.EntityType]; ok && x.End <= end {
+		kept := slices.DeleteFunc(open[x.EntityType], func(k result) bool { return k.End <= x.Start })
+		if slices.ContainsFunc(kept, func(k result) bool { return k.End >= x.End && k.Score >= x.Score }) {
+			open[x.EntityType] = kept
 			return true
 		}
-		furthest[x.EntityType] = x.End
+		kept = slices.DeleteFunc(kept, func(k result) bool { return k.End <= x.End && k.Score <= x.Score })
+		open[x.EntityType] = append(kept, x)
 		return false
 	})
 }
