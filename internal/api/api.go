@@ -17,11 +17,12 @@ import (
 // maxBody is the largest request body that the service accepts.
 const maxBody = 20 << 20
 
-// New returns the handler for /analyze and /health.
+// New returns the handler for /analyze, /anonymize and /health.
 func New(d detect.Detector) http.Handler {
 	s := &server{detector: d}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/analyze", s.analyze)
+	mux.HandleFunc("/anonymize", anonymize)
 	mux.HandleFunc("/health", health)
 	return mux
 }
