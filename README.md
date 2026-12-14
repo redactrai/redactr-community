@@ -72,6 +72,10 @@ If LiteLLM runs in a container, use the address of the service on the container 
 **Required:** set `output_parse_pii: true` or `pii_entities_config` in the guardrail. Without one of
 these, LiteLLM sends the text **unmasked** to the model when the service returns an error or is down.
 
+With `output_parse_pii: true`, also set `presidio_filter_scope: input`. LiteLLM's default, `both`,
+masks the response again, so you get placeholders instead of your own values. A tested configuration
+is in [`test/litellm/`](test/litellm/).
+
 `/analyze` accepts `ad_hoc_recognizers`. Their regular expressions use
 [Go syntax](https://pkg.go.dev/regexp/syntax): no look-around, and the classes `\w`, `\d` and `\b` match
 **ASCII only**. For other letters and digits, use `\p{L}` and `\p{N}`. `deny_list` words are not affected.
