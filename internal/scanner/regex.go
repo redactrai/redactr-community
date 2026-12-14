@@ -87,7 +87,7 @@ func DefaultPatterns() []PatternDef {
 		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote},
 		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`},
 		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|rediss?|amqps?)://(?:[^\s"]*@)?[^\s"<>]+`},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^\s/:@"]+:(?P<v>[^\s"]+)@`},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^\s/:@"]+:(?P<v>[^\s"]+)@`, Accept: urlPassword},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^\s/:@"]{12,})@`},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`},
 		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue},

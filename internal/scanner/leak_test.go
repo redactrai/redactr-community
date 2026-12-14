@@ -195,3 +195,16 @@ func TestRedact_DigitSecretsAndCounts(t *testing.T) {
 		}
 	}
 }
+
+// A port followed by a path that contains "@" is not user:password.
+func TestRedact_PortAndAtPathIsNotCredential(t *testing.T) {
+	s := New()
+	in := "http://localhost:5173/@vite/client"
+	if out, _, _ := s.Redact(in); out != in {
+		t.Errorf("false positive: %q -> %q", in, out)
+	}
+	in = "https://bot:pa/ss9Qz@git.example.com/r.git"
+	if out, _, _ := s.Redact(in); strings.Contains(out, "pa/ss9Qz") {
+		t.Errorf("leaked: %q -> %q", in, out)
+	}
+}
