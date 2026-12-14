@@ -6,7 +6,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -103,22 +103,7 @@ func newProxy() (*proxy.Proxy, string, string) {
 		fmt.Fprintln(os.Stderr, "CA error:", err)
 		os.Exit(1)
 	}
-	s := scanner.New()
-	// find returns the secrets in a content string so the proxy can redact them
-	// with surgical byte-level replacement (never re-serializing the body).
-	find := func(text string) []proxy.Replacement {
-		res, err := s.Scan(text)
-		if err != nil {
-			return nil
-		}
-		out := make([]proxy.Replacement, 0, len(res.Findings))
-		for _, f := range res.Findings {
-			if f.Value != "" {
-				out = append(out, proxy.Replacement{Old: f.Value, New: "[REDACTED-" + f.Label + "]"})
-			}
-		}
-		return out
-	}
+	find := scanner.New().Spans
 	p, err := proxy.New(ca, find, nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "proxy error:", err)
@@ -148,6 +133,11 @@ func proxyRunning(hostport string) bool {
 func ensureProxy() (addr string, stop chan struct{}) {
 	addr = "http://" + proxyHostPort
 	if proxyRunning(proxyHostPort) {
+		if !proxy.IsRedactr(proxyHostPort) {
+			fmt.Fprintln(os.Stderr, "redactr: another program (or an older redactr) uses "+proxyHostPort+".")
+			fmt.Fprintln(os.Stderr, "         Stop it first. Nothing was started, so no data goes through it.")
+			os.Exit(1)
+		}
 		fmt.Fprintln(os.Stderr, "redactr: using the proxy already running on "+addr)
 		return addr, nil
 	}
@@ -187,6 +177,17 @@ func runStart() {
 	close(stop)
 }
 
+// defaultShell picks the shell that runs a command, and its command flag.
+func defaultShell(goos, env string) (string, string) {
+	switch {
+	case env != "":
+		return env, "-c"
+	case goos == "windows":
+		return "cmd", "/C"
+	}
+	return "/bin/sh", "-c"
+}
+
 // runRun ensures the proxy is up, then launches the given command in a shell that
 // already carries the proxy environment (e.g. `redactr run claude`).
 // For GUI tools, it prints an informational note instead of injecting proxy env
@@ -201,11 +202,8 @@ func runRun(args []string) {
 		fmt.Fprintf(os.Stderr, "note: %s is a GUI tool — env vars don't reach GUI apps.\n", args[0])
 		fmt.Fprintln(os.Stderr, "      GUI tools are protected by the system proxy when the daemon is enabled.")
 		fmt.Fprintln(os.Stderr, "      Ensure it's on with: redactr enable")
-		sh := os.Getenv("SHELL")
-		if sh == "" {
-			sh = "/bin/sh"
-		}
-		c := exec.Command(sh, "-c", strings.Join(args, " "))
+		sh, flag := defaultShell(runtime.GOOS, os.Getenv("SHELL"))
+		c := exec.Command(sh, flag, strings.Join(args, " "))
 		c.Env = os.Environ()
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 		_ = c.Run()
@@ -213,11 +211,8 @@ func runRun(args []string) {
 	}
 	cert, _ := caPaths()
 	addr, stop := ensureProxy()
-	sh := os.Getenv("SHELL")
-	if sh == "" {
-		sh = "/bin/sh"
-	}
-	c := exec.Command(sh, "-c", strings.Join(args, " "))
+	sh, flag := defaultShell(runtime.GOOS, os.Getenv("SHELL"))
+	c := exec.Command(sh, flag, strings.Join(args, " "))
 	c.Env = append(os.Environ(), cli.ProxyEnv(addr, cert)...)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	_ = c.Run()
@@ -232,10 +227,7 @@ func runShell() {
 	cli.MaybeShowFirstRun()
 	cert, _ := caPaths()
 	addr, stop := ensureProxy()
-	sh := os.Getenv("SHELL")
-	if sh == "" {
-		sh = "/bin/sh"
-	}
+	sh, _ := defaultShell(runtime.GOOS, os.Getenv("SHELL"))
 	c := exec.Command(sh)
 	c.Env = append(os.Environ(), cli.ProxyEnv(addr, cert)...)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -431,17 +423,14 @@ func runScan(args []string) {
 		}
 		total := 0
 		for _, p := range paths {
-			_ = filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
-					return nil
-				}
-				n, _ := filescan.RedactFile(path, sc)
-				if n > 0 {
-					total += n
-					fmt.Printf("redacted %d in %s\n", n, path)
-				}
-				return nil
+			n, err := filescan.RedactTree(p, sc, func(path string, n int) {
+				fmt.Printf("redacted %d in %s\n", n, path)
 			})
+			total += n
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "redact error:", err)
+				os.Exit(1)
+			}
 		}
 		fmt.Printf("done: %d redactions written\n", total)
 		return

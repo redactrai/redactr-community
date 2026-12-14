@@ -4,25 +4,30 @@ package proxy
 
 import (
 	"bytes"
+	"compress/gzip"
+	"compress/zlib"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 
 	"github.com/elazarl/goproxy"
+	"github.com/klauspost/compress/zstd"
 	"github.com/redactrai/redactr-community/internal/certgen"
 	"github.com/redactrai/redactr-community/internal/config"
+	"github.com/redactrai/redactr-community/internal/scanner"
 )
 
-// Proxy is an HTTPS MITM proxy that intercepts requests, redacts the last user
-// message, and forwards the sanitised request to the upstream host.
+// Proxy is an HTTPS MITM proxy that intercepts requests, redacts user content, and forwards the sanitised request to the upstream host.
 type Proxy struct {
 	goproxy  *goproxy.ProxyHttpServer
 	server   *http.Server
@@ -32,121 +37,91 @@ type Proxy struct {
 	handler  *bodyHandler
 }
 
-// Replacement is a literal secret substring and the text to redact it to.
-type Replacement struct{ Old, New string }
-
 // bodyHandler finds secrets in request content and exposes a pure handleBody
 // method that can be tested independently of the HTTP/TLS stack.
 type bodyHandler struct {
-	find func(string) []Replacement
+	find func(string) []scanner.Span
 }
 
-func newBodyHandler(find func(string) []Replacement) *bodyHandler {
+func newBodyHandler(find func(string) []scanner.Span) *bodyHandler {
 	return &bodyHandler{find: find}
 }
 
-// contentKeys are the top-level request fields that carry user/content text and
-// are therefore redacted. Everything else in the request — tools, tool_choice,
-// context_management, cache_control, model, metadata, ids, "type" discriminators,
-// and any other structural/control field — is left byte-for-byte untouched.
-//
-// This is an ALLOWLIST on purpose. We previously redacted every string in the
-// body, which corrupted app-defined structure (e.g. a tool's input_schema, or
-// context_management edit "type" values like "clear_thinking_20251015") and made
-// providers reject the request (HTTP 400). User secrets live in message content
-// and system prompts — exactly what we redact here — so scoping to content keeps
-// the protection while never breaking a request.
-var contentKeys = []string{"system", "instructions", "prompt", "input"}
-
-// handleBody redacts secrets in the request's user-content fields (every
-// message's content across all roles, the system/instructions prompt, legacy
-// prompt/input, and nested tool-result / tool output) using SURGICAL byte-level
-// replacement on the original body. Everything else stays byte-for-byte
-// identical — JSON key order, structural/control fields (tools,
-// context_management, cache_control, model, metadata), and Claude Code's
-// x-anthropic-billing-header system block. Re-serializing the whole body
-// reorders keys and broke those, causing provider 400s. Non-JSON / non-object
-// bodies pass through unchanged.
+// handleBody redacts secrets in the request's user-content fields and returns
+// the new body and the number of redactions. An error means the body was not
+// inspected; it is returned unchanged.
 func (h *bodyHandler) handleBody(body []byte) ([]byte, int, error) {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	var v interface{}
-	if err := dec.Decode(&v); err != nil {
-		return body, 0, nil // not JSON — pass through
-	}
-	root, ok := v.(map[string]interface{})
-	if !ok {
+	if len(bytes.TrimSpace(body)) == 0 {
 		return body, 0, nil
 	}
+	r := &redactor{find: h.find}
+	out, err := r.rewrite(body, func(n *node, _ string) { r.request(n) })
+	if err != nil {
+		return body, 0, err
+	}
+	return out, r.count, nil
+}
 
-	// Collect secrets from content fields ONLY, so we never touch structural
-	// fields (billing block, tool schemas, …).
-	repl := map[string]string{}
-	add := func(s string) {
-		// Claude Code places an Anthropic-reserved control marker as a system
-		// text block (x-anthropic-billing-header: ...). It is not user content;
-		// redacting anything inside it makes Anthropic reject the request.
-		if strings.HasPrefix(s, "x-anthropic-billing-header:") {
-			return
-		}
-		for _, r := range h.find(s) {
-			if r.Old != "" {
-				repl[r.Old] = r.New
-			}
-		}
-	}
-	var collect func(c interface{})
-	collect = func(c interface{}) {
-		switch cv := c.(type) {
-		case string:
-			add(cv)
-		case []interface{}:
-			for _, part := range cv {
-				switch pv := part.(type) {
-				case string:
-					add(pv)
-				case map[string]interface{}:
-					if t, ok := pv["text"].(string); ok {
-						add(t)
-					}
-					if o, ok := pv["output"].(string); ok { // OpenAI responses tool output
-						add(o)
-					}
-					if inner, ok := pv["content"]; ok { // tool_result / nested content
-						collect(inner)
-					}
-				}
-			}
-		}
-	}
-	for _, key := range contentKeys {
-		if val, ok := root[key]; ok {
-			collect(val)
-		}
-	}
-	if msgs, ok := root["messages"].([]interface{}); ok {
-		for _, m := range msgs {
-			if mm, ok := m.(map[string]interface{}); ok {
-				if c, ok := mm["content"]; ok {
-					collect(c)
-				}
-			}
-		}
-	}
-
-	if len(repl) == 0 {
+// inspect redacts one request body. An error says why it was not inspected.
+func (h *bodyHandler) inspect(header http.Header, body []byte) ([]byte, int, error) {
+	if len(body) == 0 {
 		return body, 0, nil
 	}
-	// Surgical replacement on the ORIGINAL bytes — nothing else changes.
-	out := body
-	count := 0
-	for old, nw := range repl {
-		if n := bytes.Count(out, []byte(old)); n > 0 {
-			out = bytes.ReplaceAll(out, []byte(old), []byte(nw))
-			count += n
-		}
+	if strings.HasPrefix(strings.ToLower(header.Get("Content-Type")), "multipart/") {
+		return body, 0, errors.New("multipart body: not inspected")
 	}
-	return out, count, nil
+	plain, err := decode(body, header.Get("Content-Encoding"))
+	if err != nil {
+		return body, 0, err
+	}
+	out, n, err := h.handleBody(plain)
+	if err != nil || n == 0 {
+		return body, 0, err // the original bytes, still encoded
+	}
+	return out, n, nil
+}
+
+// refuse is the answer in strict mode to a request that cannot be inspected.
+func refuse(req *http.Request, reason error) *http.Response {
+	body, _ := json.Marshal(map[string]any{"error": map[string]string{ // strings always encode
+		"type":    "redactr_blocked",
+		"message": "redactr strict mode blocked this request: " + reason.Error(),
+	}})
+	return goproxy.NewResponse(req, "application/json", http.StatusForbidden, string(body))
+}
+
+// maxDecoded bounds a decompressed request body.
+const maxDecoded = 100 << 20
+
+// decode undoes a request Content-Encoding we can inspect.
+func decode(body []byte, encoding string) ([]byte, error) {
+	var zr io.ReadCloser
+	var err error
+	switch strings.ToLower(strings.TrimSpace(encoding)) {
+	case "", "identity":
+		return body, nil
+	case "gzip", "x-gzip":
+		zr, err = gzip.NewReader(bytes.NewReader(body))
+	case "deflate":
+		zr, err = zlib.NewReader(bytes.NewReader(body))
+	case "zstd":
+		var d *zstd.Decoder
+		d, err = zstd.NewReader(bytes.NewReader(body), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(maxDecoded))
+		if err == nil {
+			zr = d.IOReadCloser()
+		}
+	default:
+		return nil, fmt.Errorf("unsupported Content-Encoding %q: not inspected", encoding)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+	out, err := io.ReadAll(io.LimitReader(zr, maxDecoded+1))
+	if err == nil && len(out) > maxDecoded {
+		err = fmt.Errorf("decompressed body too large: not inspected")
+	}
+	return out, err
 }
 
 // New creates a Proxy that uses ca for MITM TLS and the supplied redact
@@ -154,7 +129,7 @@ func (h *bodyHandler) handleBody(body []byte) ([]byte, int, error) {
 //
 // onRedact, if non-nil, is called after each request with the upstream host and
 // the number of redactions applied (may be 0 for clean requests).
-func New(ca *certgen.CA, find func(string) []Replacement, onRedact func(host string, n int)) (*Proxy, error) {
+func New(ca *certgen.CA, find func(string) []scanner.Span, onRedact func(host string, n int)) (*Proxy, error) {
 	gp := goproxy.NewProxyHttpServer()
 	gp.Verbose = false
 	// Silence goproxy's own logger. Otherwise transport warnings (e.g. a client
@@ -172,6 +147,8 @@ func New(ca *certgen.CA, find func(string) []Replacement, onRedact func(host str
 	// NOTE: GoproxyCa is a process-global in goproxy v1.8.3; there is no
 	// per-instance CA. This is a known limitation of the library.
 	goproxy.GoproxyCa = tlsCert
+
+	gp.NonproxyHandler = http.HandlerFunc(identityHandler)
 
 	bh := newBodyHandler(find)
 
@@ -191,35 +168,52 @@ func New(ca *certgen.CA, find func(string) []Replacement, onRedact func(host str
 		return goproxy.OkConnect, host // plain tunnel — no decryption
 	})
 
+	// Strict mode refuses what cannot be inspected instead of passing it on.
+	strict := os.Getenv("REDACTR_STRICT") == "1"
+
 	// For every intercepted request: read body → redact → rewrite if needed.
 	gp.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
-		if req.Body == nil {
-			ctx.UserData = statusClean
-			return req, nil
+		var body []byte
+		var readErr error
+		if req.Body != nil {
+			body, readErr = io.ReadAll(req.Body)
+			req.Body.Close()
 		}
 
-		body, err := io.ReadAll(req.Body)
-		req.Body.Close()
-		if err != nil {
-			req.Body = io.NopCloser(bytes.NewReader(body))
-			ctx.UserData = statusPassthrough
-			return req, nil
+		// status says what happened: "passthrough" means we did not inspect the
+		// body, which must never be reported as "clean".
+		newBody, n, status := body, 0, statusClean
+		var skipped error // why the request was not inspected
+		websocket := strings.Contains(strings.ToLower(req.Header.Get("Upgrade")), "websocket")
+		switch {
+		case websocket:
+			skipped = errors.New("websocket frames are not inspected")
+		case readErr != nil:
+			skipped = fmt.Errorf("cannot read body: %w", readErr)
+		default:
+			newBody, n, skipped = bh.inspect(req.Header, body)
 		}
-
-		newBody, n, _ := bh.handleBody(body)
-
-		var status string
-		if n > 0 {
+		if skipped != nil {
+			status = statusPassthrough
+			// A websocket upgrade is a GET; any other GET is never refused.
+			if strict && (websocket || req.Method != http.MethodGet) {
+				ctx.UserData = statusBlocked
+				return req, refuse(req, skipped)
+			}
+		} else if n > 0 {
 			status = statusFull
-		} else {
-			status = statusClean
+			req.Header.Del("Content-Encoding") // the rewritten body is plain
 		}
 
-		req.Body = io.NopCloser(bytes.NewReader(newBody))
-		req.ContentLength = int64(len(newBody))
+		if req.Body != nil {
+			req.Body = io.NopCloser(bytes.NewReader(newBody))
+			if readErr == nil { // a partial body keeps its length, so sending it fails
+				req.ContentLength = int64(len(newBody))
+			}
+		}
 		ctx.UserData = status
 
-		if onRedact != nil {
+		if onRedact != nil && req.Body != nil && readErr == nil {
 			onRedact(req.Host, n)
 		}
 
@@ -284,6 +278,7 @@ const (
 	statusClean       = "clean"
 	statusFull        = "full"
 	statusPassthrough = "passthrough"
+	statusBlocked     = "blocked"
 )
 
 // buildTLSCert converts our certgen.CA into a tls.Certificate that goproxy

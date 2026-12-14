@@ -1,6 +1,10 @@
 package scanner
 
-import "math"
+import (
+	"math"
+	"regexp"
+	"strings"
+)
 
 const (
 	entropyMinLen    = 20
@@ -62,7 +66,7 @@ func entropyFindings(text string) []Finding {
 			if start != -1 {
 				end := i
 				token := text[start:end]
-				if isHighEntropy([]byte(token)) {
+				if isHighEntropy([]byte(token)) && !looksLikeCode(text, start, end) {
 					findings = append(findings, Finding{
 						Label:      "HIGH-ENTROPY",
 						Value:      token,
@@ -125,4 +129,78 @@ func isHighEntropy(tok []byte) bool {
 
 	// Shannon entropy gate.
 	return shannonEntropy(tok) >= entropyThreshold
+}
+
+var (
+	// Shapes of git commit IDs and UUIDs.
+	identifierRe = regexp.MustCompile(`\b[0-9a-f]{40}\b|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
+	// One piece of a path or identifier: a word, camelCase, an acronym or a short number.
+	wordRe = regexp.MustCompile(`^(?:(?:[a-z]+|[A-Z][a-z]{2,}|Id|Of|To|In|On|Is|At|By)(?:[A-Z][a-z]{2,}|Id|Of|To|In|On|Is|At|By|[A-Z]{2,})*(?:[A-Z]?[0-9]{1,2})?|[A-Z]+[0-9]{0,2}|[a-z]{1,3}[0-9]{1,4}|[0-9]{1,6})$`)
+	// The words inside a piece, split at case changes.
+	letterRunRe = regexp.MustCompile(`[A-Z]?[a-z]+|[A-Z]+`)
+)
+
+// Words that, shortly before a hex ID or UUID, show that it is an identifier.
+var identifierWords = map[string]bool{
+	"commit": true, "commits": true, "sha": true, "rev": true, "merge": true, "merged": true,
+	"head": true, "parent": true, "request": true, "trace": true, "session": true,
+	"message": true, "build": true, "id": true,
+}
+
+const (
+	contextLen    = 40 // bytes before an ID that can name it
+	maxWordLen    = 30
+	maxConsonants = 6 // "strengths" has five in a row
+)
+
+// identifierContext reports whether the end of before, on its last line, names
+// an identifier. Without that, a hex string or UUID can be an API key.
+func identifierContext(before string) bool {
+	before = before[max(len(before)-contextLen, 0):]
+	before = before[strings.LastIndexByte(before, '\n')+1:]
+	for _, w := range letterRunRe.FindAllString(before, -1) {
+		if identifierWords[strings.ToLower(w)] {
+			return true
+		}
+	}
+	return false
+}
+
+// pronounceable reports whether the letters of piece can be words. Random
+// letter runs are long, lack vowels or pile up consonants.
+func pronounceable(piece string) bool {
+	for _, run := range letterRunRe.FindAllString(piece, -1) {
+		vowels, consonants := 0, 0
+		for _, c := range strings.ToLower(run) {
+			if strings.ContainsRune("aeiouy", c) {
+				vowels, consonants = vowels+1, 0
+			} else if consonants++; consonants > maxConsonants {
+				return false
+			}
+		}
+		if len(run) > maxWordLen || (len(run) > 10 && vowels*5 < len(run)) {
+			return false
+		}
+	}
+	return true
+}
+
+// looksLikeCode reports whether every piece of text[start:end] is an ordinary
+// word or a named identifier, as in a file path or a function name. Random
+// secrets fail this on at least one piece.
+func looksLikeCode(text string, start, end int) bool {
+	rest := []byte(text[start:end])
+	for _, m := range identifierRe.FindAllStringIndex(text[start:end], -1) {
+		if identifierContext(text[:start+m[0]]) {
+			for i := m[0]; i < m[1]; i++ {
+				rest[i] = '/' // a separator: nothing left to check
+			}
+		}
+	}
+	for _, piece := range strings.FieldsFunc(string(rest), func(r rune) bool { return strings.ContainsRune("/._-=+", r) }) {
+		if !wordRe.MatchString(piece) || !pronounceable(piece) {
+			return false
+		}
+	}
+	return true
 }

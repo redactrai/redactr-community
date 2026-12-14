@@ -1,0 +1,308 @@
+package proxy
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+
+	"github.com/redactrai/redactr-community/internal/scanner"
+)
+
+// The request body is never re-serialized: key order and every unchanged byte
+// survive (providers reject rewritten tool schemas and billing blocks). We parse
+// it with byte positions and splice in only the string literals that changed.
+
+const maxDepth = 1000
+
+var errNotJSON = errors.New("body is not JSON: not inspected")
+
+type node struct {
+	start, end int // byte range of the value in the body
+	str        *string
+	keys       []string // object member names, parallel to kids
+	kids       []*node
+	object     bool
+}
+
+func (n *node) field(key string) *node {
+	for i, k := range n.keys {
+		if k == key {
+			return n.kids[i]
+		}
+	}
+	return nil
+}
+
+func (n *node) text(key string) string {
+	if f := n.field(key); f != nil && f.str != nil {
+		return *f.str
+	}
+	return ""
+}
+
+// parse reads the next value from dec, recording where it sits in body.
+func parse(dec *json.Decoder, body []byte, depth int) (*node, error) {
+	if depth > maxDepth {
+		return nil, errNotJSON
+	}
+	from := int(dec.InputOffset())
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	for from < len(body) && strings.IndexByte(" \t\r\n,:", body[from]) >= 0 {
+		from++
+	}
+	n := &node{start: from}
+	switch v := tok.(type) {
+	case string:
+		n.str = &v
+	case json.Delim:
+		n.object = v == '{'
+		for dec.More() {
+			if n.object {
+				k, err := dec.Token()
+				if err != nil {
+					return nil, err
+				}
+				key, _ := k.(string)
+				n.keys = append(n.keys, key)
+			}
+			kid, err := parse(dec, body, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			n.kids = append(n.kids, kid)
+		}
+		if _, err := dec.Token(); err != nil { // closing delimiter
+			return nil, err
+		}
+	}
+	n.end = int(dec.InputOffset())
+	return n, nil
+}
+
+type edit struct {
+	start, end int
+	repl       []byte
+}
+
+type redactor struct {
+	find  func(string) []scanner.Span
+	edits []edit // in body order
+	count int
+}
+
+// replace records a new value for the string node.
+func (r *redactor) replace(n *node, s string) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s) // encoding a string cannot fail
+	r.edits = append(r.edits, edit{n.start, n.end, bytes.TrimRight(buf.Bytes(), "\n")})
+}
+
+// str redacts one string value. key, when set, is its member name in tool data:
+// it gives keyword rules their context ({"password": "..."}).
+func (r *redactor) str(n *node, key string) {
+	s := *n.str
+	// Claude Code's billing marker is a reserved control block, not user content.
+	if strings.HasPrefix(s, "x-anthropic-billing-header:") {
+		return
+	}
+	// Inline binary (images, audio, PDFs) cannot be scanned as text.
+	if strings.HasPrefix(s, "data:") && strings.Contains(s[:min(len(s), 100)], ";base64,") {
+		return
+	}
+	spans := r.find(s)
+	if len(spans) == 0 && key != "" {
+		prefix := key + "="
+		for _, sp := range r.find(prefix + s) {
+			// The entropy rule needs no key context, and the joined text misleads it.
+			if sp.Label == "HIGH-ENTROPY" || sp.End <= len(prefix) {
+				continue
+			}
+			sp.Start, sp.End = max(sp.Start-len(prefix), 0), sp.End-len(prefix)
+			spans = append(spans, sp)
+		}
+	}
+	if len(spans) == 0 {
+		return
+	}
+	r.count += len(spans)
+	r.replace(n, scanner.Apply(s, spans))
+}
+
+// data redacts every string in free-form tool input and output.
+func (r *redactor) data(n *node, key string) {
+	if n.str != nil {
+		r.str(n, key)
+		return
+	}
+	for i, kid := range n.kids {
+		if n.object {
+			key = n.keys[i]
+		}
+		r.data(kid, key)
+	}
+}
+
+// arguments handles tool arguments that are JSON encoded inside a string.
+func (r *redactor) arguments(n *node) {
+	if n.str == nil {
+		r.data(n, "")
+		return
+	}
+	inner := &redactor{find: r.find}
+	out, err := inner.rewrite([]byte(*n.str), inner.data)
+	if err != nil {
+		r.str(n, "")
+		return
+	}
+	if inner.count > 0 {
+		r.count += inner.count
+		r.replace(n, string(out))
+	}
+}
+
+// Members of message content that carry structure, not user text.
+var structural = map[string]bool{
+	"type": true, "role": true, "id": true, "name": true, "status": true,
+	"tool_use_id": true, "tool_call_id": true, "call_id": true, "file_id": true, "tool_id": true,
+	"caller": true, "server_name": true, "namespace": true, "encrypted_index": true,
+	"cache_control": true, "signature": true, "thoughtSignature": true, "thought_signature": true,
+	"encrypted_content": true, "media_type": true, "mime_type": true, "mimeType": true,
+	"content_type": true, "format": true, "detail": true,
+	"image_url": true, "url": true, "uri": true, "file_uri": true, "fileUri": true,
+	"tools": true, "input_schema": true, "output_schema": true, "parameters": true, "schema": true,
+	"container_id": true, "approval_request_id": true, "tool_name": true, "file_url": true,
+}
+
+// Values of "format" that mark an object's "data" as base64 audio.
+var audioFormats = map[string]bool{
+	"wav": true, "mp3": true, "flac": true, "opus": true, "aac": true, "ogg": true,
+	"m4a": true, "webm": true, "pcm16": true, "g711_ulaw": true, "g711_alaw": true,
+}
+
+// content redacts message content: any string that is not structural.
+func (r *redactor) content(n *node) {
+	if n.str != nil {
+		r.str(n, "")
+		return
+	}
+	if !n.object {
+		for _, kid := range n.kids {
+			r.content(kid)
+		}
+		return
+	}
+	// Signed or encrypted reasoning: any change makes the provider reject it.
+	switch n.text("type") {
+	case "thinking", "redacted_thinking", "reasoning":
+		return
+	}
+	binary := n.text("type") == "base64" || n.field("mimeType") != nil || n.field("mime_type") != nil || audioFormats[n.text("format")]
+	for i, kid := range n.kids {
+		switch key := n.keys[i]; {
+		case structural[key]:
+		case key == "data" && binary:
+		case key == "result" && n.text("type") == "image_generation_call": // base64
+		case (key == "variables" || key == "attributes" || key == "output") && kid.object:
+			r.free(kid, "")
+		case key == "arguments":
+			r.arguments(kid)
+		case key == "input" && kid.str != nil:
+			r.str(kid, "")
+		case key == "input" || key == "args" || key == "response" || key == "action":
+			r.data(kid, "")
+		default:
+			r.content(kid)
+		}
+	}
+}
+
+// free redacts a free-form container, where member names belong to the user.
+// Typed API parts inside it keep their structure.
+func (r *redactor) free(n *node, key string) {
+	if n.str != nil {
+		r.str(n, key)
+		return
+	}
+	if t := n.text("type"); strings.HasPrefix(t, "input_") || t == "computer_screenshot" {
+		r.content(n)
+		return
+	}
+	for i, kid := range n.kids {
+		if n.object {
+			key = n.keys[i]
+		}
+		r.free(kid, key)
+	}
+}
+
+// request redacts the user-content fields of one API request object. Everything
+// else (model, tools, metadata, ...) is left untouched.
+func (r *redactor) request(n *node) {
+	if !n.object {
+		return
+	}
+	for i, kid := range n.kids {
+		switch n.keys[i] {
+		case "system", "instructions", "prompt", "suffix", "input", "messages", "contents", "content",
+			"prediction", "systemInstruction", "system_instruction":
+			r.content(kid)
+		case "request", "batch", "input_config", "inputConfig": // Gemini wrappers
+			r.request(kid)
+		case "requests": // batches
+			if kid.object { // Gemini nests requests.requests
+				r.request(kid)
+				continue
+			}
+			for _, item := range kid.kids {
+				if p := item.field("params"); p != nil {
+					r.request(p)
+				} else {
+					r.request(item)
+				}
+			}
+		}
+	}
+}
+
+// rewrite parses body (one JSON value, or several as in JSON Lines), lets walk
+// record edits, and returns the body with those edits applied.
+func (r *redactor) rewrite(body []byte, walk func(*node, string)) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var roots []*node
+	for {
+		n, err := parse(dec, body, 0)
+		if err == io.EOF && len(bytes.TrimSpace(body[dec.InputOffset():])) == 0 {
+			break
+		}
+		if err != nil {
+			return body, errNotJSON
+		}
+		roots = append(roots, n)
+	}
+	if len(roots) == 0 {
+		return body, errNotJSON
+	}
+	for _, n := range roots {
+		walk(n, "")
+	}
+	if len(r.edits) == 0 {
+		return body, nil
+	}
+	var out bytes.Buffer
+	last := 0
+	for _, e := range r.edits {
+		out.Write(body[last:e.start])
+		out.Write(e.repl)
+		last = e.end
+	}
+	out.Write(body[last:])
+	return out.Bytes(), nil
+}

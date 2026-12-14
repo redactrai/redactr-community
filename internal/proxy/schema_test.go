@@ -11,7 +11,9 @@ import (
 // TestHandleBody_PreservesToolSchemas is the regression test for the bug where
 // redacting strings inside tool/function definitions corrupted their JSON Schema
 // and the provider rejected the request:
-//   API Error 400 tools.0.custom.input_schema: JSON schema is invalid.
+//
+//	API Error 400 tools.0.custom.input_schema: JSON schema is invalid.
+//
 // A real request (tools + a secret in the user message) must come out with the
 // tool schema byte-for-byte intact AND the user-message secret redacted.
 func TestHandleBody_PreservesToolSchemas(t *testing.T) {
@@ -68,8 +70,9 @@ func TestHandleBody_PreservesToolSchemas(t *testing.T) {
 // structural/control field a real client sends (model, context_management edit
 // "type" enums, tool schemas, cache_control) must pass through untouched, while
 // only user content is redacted. Mirrors the real 400s we hit:
-//   tools.0.custom.input_schema: JSON schema is invalid
-//   context_management.edits.0: Input tag '[REDACTED-HIGH-ENTROPY]' ...
+//
+//	tools.0.custom.input_schema: JSON schema is invalid
+//	context_management.edits.0: Input tag '[REDACTED-HIGH-ENTROPY]' ...
 func TestHandleBody_PreservesControlFields(t *testing.T) {
 	body := []byte(`{
 	  "model":"claude-sonnet-4-5-20250929",
@@ -88,10 +91,10 @@ func TestHandleBody_PreservesControlFields(t *testing.T) {
 	}
 	s := string(out)
 	for _, must := range []string{
-		"clear_thinking_20251015",                       // context_management edit type
-		"claude-sonnet-4-5-20250929",                    // model
-		"https://json-schema.org/draft/2020-12/schema",  // tool input_schema $schema
-		`"type":"ephemeral"`,                            // cache_control
+		"clear_thinking_20251015",                      // context_management edit type
+		"claude-sonnet-4-5-20250929",                   // model
+		"https://json-schema.org/draft/2020-12/schema", // tool input_schema $schema
+		`"type":"ephemeral"`,                           // cache_control
 	} {
 		if !strings.Contains(s, must) {
 			t.Errorf("structural value corrupted — missing %q:\n%s", must, s)

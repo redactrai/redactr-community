@@ -49,18 +49,26 @@ func lineOf(s string, off int) int {
 	return strings.Count(s[:off], "\n") + 1
 }
 
-// Scan walks root (file or dir) and returns all findings. sc is the shared scanner.
-func Scan(root string, sc *scanner.RegexScanner) ([]Finding, error) {
-	var out []Finding
-	walk := func(path string, d fs.DirEntry, err error) error {
+// walk calls fn for every text file under root that is safe to read and rewrite.
+// It skips VCS and dependency folders, symlinks, big files and binary files.
+// The root itself may be a link: the user named it.
+func walk(root string, fn func(path string, b []byte)) error {
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		real = root // WalkDir deals with a root it cannot read
+	}
+	return filepath.WalkDir(real, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil // skip unreadable entries
 		}
 		if d.IsDir() {
-			if skipDir(d.Name()) {
+			if path != real && skipDir(d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil // a symlink could point outside root
 		}
 		info, err := d.Info()
 		if err != nil || info.Size() == 0 || info.Size() > maxFileSize {
@@ -70,16 +78,49 @@ func Scan(root string, sc *scanner.RegexScanner) ([]Finding, error) {
 		if err != nil || looksBinary(b) {
 			return nil
 		}
+		if rel, err := filepath.Rel(real, path); err == nil {
+			path = filepath.Join(root, rel) // report under the name given
+		}
+		fn(path, b)
+		return nil
+	})
+}
+
+// Scan walks root (file or dir) and returns all findings. sc is the shared scanner.
+func Scan(root string, sc *scanner.RegexScanner) ([]Finding, error) {
+	var out []Finding
+	err := walk(root, func(path string, b []byte) {
 		res, err := sc.Scan(string(b))
 		if err != nil {
-			return nil
+			return
 		}
 		for _, f := range res.Findings {
 			out = append(out, Finding{Path: path, Line: lineOf(string(b), f.Start), Label: f.Label})
 		}
-		return nil
+	})
+	return out, err
+}
+
+// RedactTree rewrites every file under root that holds a secret. It returns the
+// number of redactions and calls report for each changed file.
+func RedactTree(root string, sc *scanner.RegexScanner, report func(path string, n int)) (int, error) {
+	total := 0
+	var failed error
+	err := walk(root, func(path string, _ []byte) {
+		n, err := RedactFile(path, sc)
+		if err != nil {
+			failed = err
+			return
+		}
+		if n > 0 {
+			total += n
+			report(path, n)
+		}
+	})
+	if err == nil {
+		err = failed
 	}
-	return out, filepath.WalkDir(root, walk)
+	return total, err
 }
 
 // RedactFile rewrites path in place with secrets redacted. Returns count redacted.
