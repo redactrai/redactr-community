@@ -5,21 +5,26 @@ package api
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"slices"
 
 	"github.com/redactrai/redactr-community/internal/detect"
 )
+
+var errCancelled = errors.New("the request was cancelled")
 
 // maxBody is the largest request body that the service accepts.
 const maxBody = 20 << 20
 
 // New returns the handler for /analyze, /anonymize and /health.
 func New(d detect.Detector) http.Handler {
-	s := &server{detector: d}
+	s := &server{detector: d, slots: make(chan struct{}, runtime.GOMAXPROCS(0))}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/analyze", s.analyze)
 	mux.HandleFunc("/anonymize", anonymize)
@@ -27,7 +32,10 @@ func New(d detect.Detector) http.Handler {
 	return mux
 }
 
-type server struct{ detector detect.Detector }
+type server struct {
+	detector detect.Detector
+	slots    chan struct{} // one per /analyze request at work
+}
 
 type analyzeRequest struct {
 	Text             *string      `json:"text"`
@@ -51,39 +59,71 @@ func (s *server) analyze(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if req.Text == nil {
-		writeError(w, http.StatusBadRequest, "text is required")
+	results, code, err := s.run(r.Context(), req)
+	if err != nil {
+		writeError(w, code, err.Error())
 		return
+	}
+	writeJSON(w, http.StatusOK, results)
+}
+
+// run does the work of one /analyze request. It holds a slot, and frees it
+// before the response goes to a possibly slow client. On failure it returns the
+// status code and the error.
+func (s *server) run(ctx context.Context, req analyzeRequest) ([]result, int, error) {
+	// A select picks at random, so a cancelled request is checked first.
+	if ctx.Err() != nil {
+		return nil, http.StatusServiceUnavailable, errCancelled
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	case <-ctx.Done():
+		return nil, http.StatusServiceUnavailable, errCancelled
+	}
+	if req.Text == nil {
+		return nil, http.StatusBadRequest, errors.New("text is required")
 	}
 	if req.Language == "" {
-		writeError(w, http.StatusBadRequest, "language is required")
-		return
+		return nil, http.StatusBadRequest, errors.New("language is required")
 	}
-	custom, err := compileAdHoc(req.AdHocRecognizers, req.Language)
+	custom, err := compileAdHoc(ctx, req.AdHocRecognizers, req.Language)
+	if ctx.Err() != nil {
+		return nil, http.StatusServiceUnavailable, errCancelled
+	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, http.StatusBadRequest, err
 	}
 	text := *req.Text
 	if text == "" {
-		writeJSON(w, http.StatusOK, []result{})
-		return
+		return []result{}, http.StatusOK, nil
 	}
 
-	findings, err := s.detector.Detect(r.Context(), text, req.Language)
+	findings, err := s.detector.Detect(ctx, text, req.Language)
+	if ctx.Err() != nil {
+		return nil, http.StatusServiceUnavailable, errCancelled
+	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "detection failed: "+err.Error())
-		return
+		return nil, http.StatusInternalServerError, fmt.Errorf("detection failed: %w", err)
+	}
+	if len(findings) > maxMatches {
+		return nil, http.StatusUnprocessableEntity, errTooManyMatches
 	}
 	all := make([]result, 0, len(findings))
 	for _, f := range findings {
 		if f.Start < 0 || f.Start > f.End || f.End > len(text) {
-			writeError(w, http.StatusInternalServerError, "detection failed: detector returned an offset out of range")
-			return
+			return nil, http.StatusInternalServerError, errors.New("detection failed: detector returned an offset out of range")
 		}
 		all = append(all, result{EntityName(f.Label), f.Start, f.End, f.Score})
 	}
-	all = append(all, custom.find(text)...)
+	matches, err := custom.find(ctx, text, maxMatches-len(all))
+	switch {
+	case errors.Is(err, errTooManyMatches):
+		return nil, http.StatusUnprocessableEntity, err
+	case err != nil:
+		return nil, http.StatusServiceUnavailable, errCancelled
+	}
+	all = append(all, matches...)
 
 	all = slices.DeleteFunc(all, func(x result) bool {
 		return x.Score < req.ScoreThreshold ||
@@ -101,7 +141,7 @@ func (s *server) analyze(w http.ResponseWriter, r *http.Request) {
 		end, _ := slices.BinarySearch(starts, all[i].End)
 		all[i].Start, all[i].End = start, end
 	}
-	writeJSON(w, http.StatusOK, all)
+	return all, http.StatusOK, nil
 }
 
 // dropContained sorts by start and drops each result that lies inside another
