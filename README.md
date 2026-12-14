@@ -41,10 +41,36 @@ Other commands:
 - `redactr doctor` — run status checks plus a live interception probe
 - `redactr allow <host>` — add a host to the MITM allowlist
 - `redactr telemetry on|off|status`
+- `redactr serve [--listen host:port]` — run the detection service (see below)
 
 On **Windows or Linux** (or to install manually on macOS), grab a binary for your OS and chip from the **[Releases page](https://github.com/redactrai/redactr-community/releases)** — `.zip` for Windows (x64), `.tar.gz` for Linux (x64/arm64) and macOS. Each release ships SHA-256 checksums.
 
 Set `REDACTR_STRICT=1` where the proxy starts to refuse (HTTP 403) requests it cannot inspect (unknown encoding, non-JSON, multipart, WebSocket) instead of passing them through.
+
+## Detection service (Presidio-compatible)
+
+`redactr serve` answers Presidio's `POST /analyze`, `POST /anonymize` and `GET /health` on
+`127.0.0.1:5002`. Detection uses the same rules as the proxy. Request text is not logged.
+
+The service has **no authentication**. Keep it on loopback or on a private network.
+
+Run it in a container (use `docker` or `podman`):
+```bash
+podman build -t redactr-serve -f Containerfile .
+podman run -d --rm -p 127.0.0.1:5002:5002 redactr-serve
+```
+Always publish the port on `127.0.0.1`, as shown.
+
+To use it with [LiteLLM's Presidio guardrail](https://docs.litellm.ai/docs/proxy/guardrails/pii_masking_v2),
+set both variables where LiteLLM runs:
+```bash
+export PRESIDIO_ANALYZER_API_BASE=http://127.0.0.1:5002
+export PRESIDIO_ANONYMIZER_API_BASE=http://127.0.0.1:5002
+```
+If LiteLLM runs in a container, use the address of the service on the container network, not `127.0.0.1`.
+
+**Required:** set `output_parse_pii: true` or `pii_entities_config` in the guardrail. Without one of
+these, LiteLLM sends the text **unmasked** to the model when the service returns an error or is down.
 
 ## Privacy
 Your code, traffic, and redacted values **never** leave your machine. The only thing that
