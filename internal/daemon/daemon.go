@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/redactrai/redactr-community/internal/config"
+	"github.com/redactrai/redactr-community/internal/proxy"
 )
 
 // Info holds the running daemon's PID and port, serialised to daemon.json.
@@ -28,7 +29,10 @@ func portAnswers(port int) bool {
 	return true
 }
 
-// IsRunning reports whether the daemon is up (pidfile present, pid alive, port answering).
+func isRedactr(port int) bool { return proxy.IsRedactr(fmt.Sprintf("127.0.0.1:%d", port)) }
+
+// IsRunning reports whether the daemon is up: pidfile present, pid alive and a
+// Redactr proxy on the port.
 func IsRunning() (bool, *Info) {
 	b, err := os.ReadFile(config.DaemonPath())
 	if err != nil {
@@ -38,7 +42,7 @@ func IsRunning() (bool, *Info) {
 	if json.Unmarshal(b, &i) != nil {
 		return false, nil
 	}
-	if pidAlive(i.PID) && portAnswers(i.Port) {
+	if pidAlive(i.PID) && isRedactr(i.Port) {
 		return true, &i
 	}
 	return false, &i
@@ -48,6 +52,10 @@ func IsRunning() (bool, *Info) {
 func Start(port int) error {
 	if up, _ := IsRunning(); up {
 		return nil
+	}
+	// A daemon cannot bind a port in use, and the other program must not be taken for it.
+	if portAnswers(port) {
+		return fmt.Errorf("port %d is in use by another program or another redactr proxy", port)
 	}
 	if err := os.MkdirAll(config.Dir(), 0o755); err != nil {
 		return err
@@ -64,7 +72,7 @@ func Start(port int) error {
 	}
 	// wait for the port to come up
 	for i := 0; i < 30; i++ {
-		if portAnswers(port) {
+		if isRedactr(port) {
 			b, _ := json.Marshal(Info{PID: cmd.Process.Pid, Port: port})
 			return os.WriteFile(config.DaemonPath(), b, 0o644)
 		}
