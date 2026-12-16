@@ -48,10 +48,23 @@ func IsRunning() (bool, *Info) {
 	return false, &i
 }
 
+// Unidentified reports whether the recorded daemon lives and holds its port but
+// does not identify itself, as a daemon of an older version does not.
+func (i *Info) Unidentified() bool {
+	return i != nil && i.PID > 0 && pidAlive(i.PID) && portAnswers(i.Port) && !isRedactr(i.Port)
+}
+
+// OlderAdvice says what to do about an unidentified daemon.
+const OlderAdvice = "it is probably an older version. Restart it: redactr disable, then redactr enable"
+
 // Start launches a detached daemon on port if one isn't already running.
 func Start(port int) error {
-	if up, _ := IsRunning(); up {
+	up, info := IsRunning()
+	if up {
 		return nil
+	}
+	if info.Unidentified() {
+		return fmt.Errorf("the daemon (pid %d) does not identify itself; %s", info.PID, OlderAdvice)
 	}
 	// A daemon cannot bind a port in use, and the other program must not be taken for it.
 	if portAnswers(port) {

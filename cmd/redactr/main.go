@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -206,17 +205,26 @@ func defaultShell(goos, env string) (string, string) {
 	return "/bin/sh", "-c"
 }
 
-// runShellCommand runs command in the user's shell on this terminal. An empty
-// command opens the shell itself.
-func runShellCommand(env []string, command string) {
+// runShellCommand runs args on this terminal. One argument is a line for the
+// user's shell; more are a program and its arguments, which a shell would split
+// and expand again. No argument opens the shell itself.
+func runShellCommand(env []string, args ...string) {
 	sh, flag := defaultShell(runtime.GOOS, os.Getenv("SHELL"))
-	c := exec.Command(sh)
-	if command != "" {
-		c.Args = append(c.Args, flag, command)
+	var c *exec.Cmd
+	switch len(args) {
+	case 0:
+		c = exec.Command(sh)
+	case 1:
+		c = exec.Command(sh, flag, args[0])
+	default:
+		c = exec.Command(args[0], args[1:]...)
 	}
 	c.Env = env
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-	_ = c.Run()
+	var exit *exec.ExitError
+	if err := c.Run(); err != nil && !errors.As(err, &exit) {
+		fmt.Fprintln(os.Stderr, "redactr:", err)
+	}
 }
 
 // runRun ensures the proxy is up, then launches the given command in a shell that
@@ -233,12 +241,12 @@ func runRun(args []string) {
 		fmt.Fprintf(os.Stderr, "note: %s is a GUI tool — env vars don't reach GUI apps.\n", args[0])
 		fmt.Fprintln(os.Stderr, "      GUI tools are protected by the system proxy when the daemon is enabled.")
 		fmt.Fprintln(os.Stderr, "      Ensure it's on with: redactr enable")
-		runShellCommand(os.Environ(), strings.Join(args, " "))
+		runShellCommand(os.Environ(), args...)
 		return
 	}
 	cert, _ := caPaths()
 	addr, stop := ensureProxy()
-	runShellCommand(append(os.Environ(), cli.ProxyEnv(addr, cert)...), strings.Join(args, " "))
+	runShellCommand(append(os.Environ(), cli.ProxyEnv(addr, cert)...), args...)
 	if stop != nil {
 		close(stop)
 	}
@@ -250,7 +258,7 @@ func runShell() {
 	cli.MaybeShowFirstRun()
 	cert, _ := caPaths()
 	addr, stop := ensureProxy()
-	runShellCommand(append(os.Environ(), cli.ProxyEnv(addr, cert)...), "")
+	runShellCommand(append(os.Environ(), cli.ProxyEnv(addr, cert)...))
 	if stop != nil {
 		close(stop)
 	}
@@ -330,8 +338,11 @@ func runStatus() {
 	cert, _ := caPaths()
 
 	running, info := daemon.IsRunning()
+	older := !running && info.Unidentified()
 	if running {
 		fmt.Printf("daemon:       running (pid %d, port %d)\n", info.PID, info.Port)
+	} else if older {
+		fmt.Printf("daemon:       unknown (pid %d, port %d): %s\n", info.PID, info.Port, daemon.OlderAdvice)
 	} else {
 		fmt.Println("daemon:       not running")
 	}
@@ -355,7 +366,7 @@ func runStatus() {
 	}
 
 	// Stale-state guard: proxy points at a dead port.
-	if set && !running {
+	if set && !running && !older {
 		fmt.Println()
 		fmt.Println("WARNING: The system proxy is set but the Redactr daemon is NOT running.")
 		fmt.Println("         All proxied traffic will fail until you restore internet access.")

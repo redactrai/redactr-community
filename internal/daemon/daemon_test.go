@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,5 +57,32 @@ func TestStart_foreignListener(t *testing.T) {
 	}
 	if _, err := os.Stat(config.DaemonPath()); err == nil {
 		t.Error("a pid file was written")
+	}
+}
+
+// A live daemon that does not identify itself is not "not running".
+func TestNotRunningReason(t *testing.T) {
+	port := foreignPort(t)
+	for _, c := range []struct {
+		info *Info
+		old  bool
+	}{
+		{&Info{PID: os.Getpid(), Port: port}, true},
+		{&Info{PID: 0, Port: port}, false},
+		{nil, false},
+	} {
+		if got := c.info.Unidentified(); got != c.old {
+			t.Errorf("%+v: Unidentified() = %v", c.info, got)
+		}
+	}
+	if err := os.MkdirAll(config.Dir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(Info{PID: os.Getpid(), Port: port})
+	if err := os.WriteFile(config.DaemonPath(), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Start(port); err == nil || !strings.Contains(err.Error(), "redactr disable") {
+		t.Errorf("Start: %v, want advice to restart the older daemon", err)
 	}
 }
