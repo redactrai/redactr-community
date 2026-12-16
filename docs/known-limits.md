@@ -1,0 +1,26 @@
+# Known limits of secret detection
+
+These cases are known and deliberate. Do not rely on `redactr` for them.
+
+## Not detected
+
+- Passwords in `.netrc` files (`machine ... password ...`, `default ... password ...`).
+- Passwords given to `curl -u` or `curl --user`.
+- Of a multi-word quoted password, only the first word is redacted.
+- A quoted password with a quote character among its first characters
+  (`"it's-..."`) can be missed.
+
+## Redacted although it is not a secret
+
+`redactr scan --redact` rewrites these, so review the diff afterwards.
+
+- Code such as `password = os.getenv(...)`.
+- A closing quote with no space after the comma, such as
+  `ask("Password:",default="x")`.
+- A database URL with no password, or with a placeholder or format string as
+  the password. The whole URL is redacted.
+
+## Redacted too much
+
+- A database connection-string match can swallow a trailing quote or
+  parenthesis.

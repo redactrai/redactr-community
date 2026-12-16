@@ -4,7 +4,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -87,27 +86,6 @@ const urlPass = `(?:[^\s":]|:+(?:/:+)*(?:[^\s":/]|/[^\s":/]))*(?::+(?:/:+)*/?)?`
 // The name starts a word (not "assess" or "possession") or a camelCase part.
 const sessionName = `(?:(?:\b|_)(?:php|j)?(?:sess(?:ion)?(?:[_-]?id)?|sid|cookie)|(?-i:Sess(?:ion)?(?:I[Dd])?|Cookie)|[cx]srf(?:[_-]?(?:id|token))?)`
 
-// A curl user option, on the same command line or a continued one.
-const curlUser = `\bcurl\b(?:\\\r?\n|[^\n|;&]|&[^&\n|;])*?\s(?:-[a-zA-Z]*u[ \t]*|--user[ \t=]+)`
-
-// What a quoted value holds. noSpace is for keys that only contain a secret
-// word, whose quoted values are often prose.
-const (
-	anyText = `\r\n`
-	noSpace = `\s`
-)
-
-// quoted matches a value of at least n characters up to the same closing quote,
-// with escapes. It starts and ends with no space, so that the text between two
-// strings in code is not a value.
-func quoted(stop string, n int) string {
-	one := func(q string) string {
-		edge := `(?:\\.|[^` + q + `\\\s])`
-		return q + edge + `(?:\\.|[^` + q + `\\` + stop + `]){` + strconv.Itoa(n-2) + `,}` + edge + q
-	}
-	return one(`"`) + `|` + one(`'`)
-}
-
 // DefaultPatterns returns the ~30 built-in regex pattern definitions.
 func DefaultPatterns() []PatternDef {
 	return []PatternDef{
@@ -135,26 +113,18 @@ func DefaultPatterns() []PatternDef {
 		// belong to it, so code that merely quotes the header keeps its text.
 		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote, Credential: true, Literal: "-----BEGIN"},
 		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`, Credential: true, Literal: "eyJ"},
-		// A database URL is redacted whole, but only when it holds a password.
-		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb|postgres(?:ql)?|mysql|rediss?|amqps?)(?:\+[a-z0-9_]+)?://[^` + urlUserStop + `]*:` + urlPass + `@[^\s"<>]+`, Accept: connectionString, Credential: true, Literal: "://"},
+		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb|postgres(?:ql)?|mysql|rediss?|amqps?)(?:\+[a-z0-9_]+)?://(?:[^\s"]*@)?[^\s"<>]+`, Credential: true, Literal: "://"},
 		// The password in the user info of a URL of any scheme.
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)[a-z][a-z0-9+.\-]*://[^` + urlUserStop + `]*:(?P<v>` + urlPass + `)@`, Accept: urlPassword, Credential: true, Literal: "@"},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^` + urlUserStop + `]{12,})@`, Credential: true, Literal: "@"},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`, Credential: true, Literal: "="},
 		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
-		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:password|passwd|passphrase|pwd|_pass\b)["']?\s*[=:]\s*(?P<v>` + quoted(anyText, 4) + `|["']?[^\s'"]{4,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
+		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:password|passwd|pwd|_pass\b)["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{4,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
 		// .env-style assignments where the KEY name signals a secret, including
 		// prefixes/suffixes (DATABASE_PASSWORD, STRIPE_API_KEY, *_ACCESS_KEY,
 		// CLIENT_SECRET, *_TOKEN). Redacts the whole KEY=value so the AI never
 		// sees the value when a tool reads your .env/credentials files.
-		{Name: "ENV-SECRET", Pattern: `(?i)\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*["']?\s*[=:]\s*(?P<v>` + quoted(noSpace, 6) + `|["']?[^\s'"]{6,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
-		// Known limit: of an unquoted value with spaces, only the first word is
-		// redacted. The next words can be a command, as in a shell script.
-		// netrc, on one line or several.
-		{Name: "PASSWORD", Pattern: `(?m)(?:\bmachine\s+\S+|^[ \t]*default)(?:\s+(?:login|account)\s+\S+)*\s+password\s+(?P<v>\S+)`, Accept: secretValue, Literal: "password"},
-		{Name: "PASSWORD", Pattern: curlUser + `"[^":\n]*:(?P<v>(?:\\.|[^"\\\n])+)"`, Accept: secretValue, Credential: true, Literal: "curl"},
-		{Name: "PASSWORD", Pattern: curlUser + `'[^':\n]*:(?P<v>[^'\n]+)'`, Accept: secretValue, Credential: true, Literal: "curl"},
-		{Name: "PASSWORD", Pattern: curlUser + `[^\s:'"]+:(?P<v>"(?:\\.|[^"\\\n])+"|'[^'\n]+'|[^\s'"]+)`, Accept: secretValue, Credential: true, Literal: "curl"},
+		{Name: "ENV-SECRET", Pattern: `(?i)\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{6,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
 		{Name: "SESSION", Pattern: `(?i)` + sessionName + `["']?\s*[=:]\s*["']?(?P<v>[^\s'",;&\[\]{}<>]{8,})`, Accept: sessionValue, Keyed: true},
 		{Name: "IP-ADDRESS", Pattern: `\b(?:\d{1,3}\.){3}\d{1,3}\b`},
 		// IPv6: full form only (8 groups) — shortened forms match random hex
@@ -211,13 +181,6 @@ func (s *RegexScanner) match(text string, use func(compiledPattern) bool) []Find
 			m := [2]int{idx[2*p.group], idx[2*p.group+1]}
 			if m[0] < 0 {
 				continue
-			}
-			// The quotes around a value stay; an unclosed one does too.
-			if q := text[m[0]]; m[1]-m[0] > 1 && (q == '"' || q == '\'') {
-				m[0]++
-				if text[m[1]-1] == q {
-					m[1]--
-				}
 			}
 			if p.skip != nil && p.skip(text[idx[0]:m[0]], text[m[0]:m[1]]) {
 				continue

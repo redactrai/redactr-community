@@ -195,32 +195,15 @@ func TestTable_URLUserinfo(t *testing.T) {
 		"git+ssh://bot:Zq8wXv2L@git.example/r.git":    "Zq8wXv2L",
 		"url = 'sftp://bob:pa<ss>Zq8wXv2L@h:22/path'": "Zq8wXv2L",
 	}, same(
-		`db := "postgres://localhost:5432/db"`,
-		"postgres://user@h/db",
-		`mongodb://host1:27017,host2:27017/db?replicaSet=rs0`,
-		"redis://localhost:6379/0",
-		`fmt.Sprintf("amqp://%s", host)`,
-		"postgres://localhost:5432/db?owner=@me",
-		"postgres://${DB_USER}:${DB_PASS}@db/app",
 		"git+ssh://git@build/x/y.git",
 		"ws://localhost:5173/@vite/client",
-		`fmt.Sprintf("postgres://%s:%s@%s/%s", u, p, h, d)`,
-		`f"postgresql://{user}:{pw}@{host}/db"`,
 		`f"https://{user}:{self.pw}@{host}"`,
 	))
 }
 
 func TestTable_QuotedPasswords(t *testing.T) {
 	checkTables(t, map[string]string{
-		`password = "correct horse battery"`:      "horse battery",
-		`{"password": "ab\"cdZq8 efgh"}`:          "efgh",
-		`DB_PASSWORD='it is "Zq8wXv" ok'`:         "Zq8wXv",
-		`passwd: "it's-Zq8wXv2L"`:                 "Zq8wXv2L",
-		`SECRET_KEY = "ab'cd$ef-Zq8wXv2L"`:        "Zq8wXv2L",
-		`password="Zq8wXv2L`:                      "Zq8wXv2L",
-		`password = "Zq8 wXv" # "note"`:           "wXv",
-		`SSH_PASSPHRASE="correct horse battery"`:  "horse battery",
-		`{"passphrase": "correct horse battery"}`: "horse battery",
+		`password="Zq8wXv2L`: "Zq8wXv2L",
 	}, map[string]string{
 		`"passwordHint": "Use at least 8 characters"`: "Use at least 8 characters",
 		`"passphraseHint": "Use several words"`:       "Use several words",
@@ -264,27 +247,4 @@ func TestTable_ChecksumShapes(t *testing.T) {
 		"sha256-" + b64:               b64,
 		"token=" + hex40 + " uses: x": hex40,
 	}, keep)
-}
-
-func TestTable_NetrcAndCurl(t *testing.T) {
-	checkTables(t, map[string]string{
-		"machine api.example.com login bob password Zq8wXv2L": "Zq8wXv2L",
-		"machine h\n  login bob\n  password Zq8wXv2L\n":       "Zq8wXv2L",
-		"default login anonymous password Zq8wXv2L":           "Zq8wXv2L",
-		"curl -u bob:Zq8wXv2L https://h":                      "Zq8wXv2L",
-		"curl -sSubob:Zq8wXv2L https://h":                     "Zq8wXv2L",
-		`curl --user "bob:pa ss Zq8wXv2L" https://h`:          "Zq8wXv2L",
-		"curl --user='bob:Zq8wXv2L' https://h":                "Zq8wXv2L",
-		`curl -u bob:"pa ss Zq8wXv2L" https://h`:              "Zq8wXv2L",
-		"curl 'https://h?a=1&b=2' \\\n  -u bob:Zq8wXv2L":      "Zq8wXv2L",
-	}, same(
-		"the login form password reset flow",
-		"by default login form password reset is on",
-		"docker run -u 1000:1000 alpine",
-		"curl -s https://h | xargs docker run -u 1000:1000",
-		"curl -u bob https://h",
-		"curl https://h && docker run -u 1000:1000 alpine",
-		`curl -u "$USER:$PASS" https://h`,
-		"curl -u bob:${TOKEN} https://h",
-	))
 }

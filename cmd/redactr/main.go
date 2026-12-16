@@ -471,13 +471,13 @@ func runDoctor() {
 	}
 }
 
-// runScan walks the given paths (default: ".") looking for secrets. With --redact
-// --yes it rewrites matching files in place. Without --redact it reports findings
-// and exits non-zero (CI/pre-commit friendly).
 func warnLink(path string) {
 	fmt.Fprintf(os.Stderr, "warning: %s: symlink not followed: not inspected\n", path)
 }
 
+// runScan walks the given paths (default: ".") looking for secrets. With --redact
+// --yes it rewrites matching files in place. Without --redact it reports findings
+// and exits non-zero (CI/pre-commit friendly).
 func runScan(args []string) {
 	redactMode, yes := false, false
 	var paths []string
