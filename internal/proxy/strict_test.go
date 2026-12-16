@@ -87,3 +87,33 @@ func TestE2E_Strict(t *testing.T) {
 		}
 	}
 }
+
+// Plain HTTP to a host that is not on the allowlist is not ours to refuse or
+// rewrite, also in strict mode.
+func TestE2E_StrictIgnoresOtherHosts(t *testing.T) {
+	t.Setenv("REDACTR_STRICT", "1")
+	proxyURL := startProxy(t)
+	var got atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got.Store(string(b))
+	}))
+	t.Cleanup(upstream.Close)
+	// "localhost" reaches the upstream but is not on the allowlist.
+	target := strings.Replace(upstream.URL, "127.0.0.1", "localhost", 1)
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+	for _, body := range []string{"a=b&password=hunter2hunter2", `{"prompt":"password=hunter2hunter2"}`} {
+		got.Store("")
+		resp, err := client.Post(target, "application/x-www-form-urlencoded", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || got.Load() != body {
+			t.Errorf("status %d, upstream got %q, want %q", resp.StatusCode, got.Load(), body)
+		}
+		if s := resp.Header.Get("X-Redactr-Status"); s != "" {
+			t.Errorf("X-Redactr-Status = %q for a host that is not inspected", s)
+		}
+	}
+}

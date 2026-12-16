@@ -18,3 +18,9 @@ func TestAllowlist_Match(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowlistMatchesTrailingDot(t *testing.T) {
+	if !NewAllowlist(DefaultAllowHosts).Match("api.openai.com.:443") {
+		t.Error("a fully qualified name must match")
+	}
+}

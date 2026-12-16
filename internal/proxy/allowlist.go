@@ -38,7 +38,7 @@ func hostOnly(hostport string) string {
 	if i := strings.LastIndex(h, ":"); i != -1 {
 		h = h[:i]
 	}
-	return h
+	return strings.TrimSuffix(h, ".") // "api.openai.com." is the same host
 }
 
 func (a *Allowlist) Match(hostport string) bool {

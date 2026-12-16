@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +28,13 @@ func startProxy(t *testing.T) *url.URL {
 	// Redirect HOME so proxy's config/allowlist load from the temp dir, not the
 	// real $HOME. This avoids interference with user's ~/.redactr files.
 	t.Setenv("HOME", tmp)
+	// The test upstreams listen on 127.0.0.1: treat them as a provider.
+	if err := os.MkdirAll(tmp+"/.redactr", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp+"/.redactr/allow.txt", []byte("127.0.0.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	ca, err := certgen.LoadOrCreateCA(tmp+"/ca.pem", tmp+"/ca.key")
 	if err != nil {
