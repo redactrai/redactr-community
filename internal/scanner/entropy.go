@@ -141,7 +141,9 @@ var (
 	// A word that names a credential, such as apiKey or accesstoken.
 	secretWordRe = regexp.MustCompile(`(?i)(?:key|token|secret)s?$`)
 	// A word that names a login: what follows it lets its holder in.
-	loginWordRe = regexp.MustCompile(`(?i)(?:session(?:id)?|sessid|cookie)s?$|^(?:sid|csrf|xsrf|auth)$`)
+	loginWordRe = regexp.MustCompile(`(?i)^(?:(?:php|j)?sess(?:ion)?(?:id)?s?|cookies?|sid|csrf|xsrf|auth)$`)
+	// A cookie header: every value on its line is a login.
+	cookieHeaderRe = regexp.MustCompile(`(?i)cookie["']?\s*:`)
 )
 
 // Words that, directly before a hex ID or UUID, show that it is an identifier.
@@ -155,13 +157,14 @@ const (
 	contextLen       = 40 // bytes on each side of an ID that can name it
 	minIdentifierLen = 36 // a UUID; a commit ID is longer
 	maxWordLen       = 30
-	maxConsonants    = 6 // "strengths" has five in a row
+	maxConsonants    = 6  // "strengths" has five in a row
+	longPiece        = 16 // a piece this long must also read as English
 )
 
 // identifierContext reports whether text[start:end] is named as an identifier:
 // an identifier word stands directly before it, no key, token or secret is near
-// it on the line, and no session or cookie is named before it. Without that, a
-// hex string or UUID can be a credential.
+// it on the line, its key names no login, and it is not in a cookie header.
+// Without that, a hex string or UUID can be a credential.
 func identifierContext(text string, start, end int) bool {
 	before := text[max(start-contextLen, 0):start]
 	before = before[strings.LastIndexByte(before, '\n')+1:]
@@ -173,12 +176,16 @@ func identifierContext(text string, start, end int) bool {
 			return false
 		}
 	}
-	for _, w := range letterRunRe.FindAllString(before, -1) { // splits sessionId
+	if cookieHeaderRe.MatchString(before) {
+		return false
+	}
+	lead := strings.TrimRight(before, " \t\"'`:=#/([{<")
+	key := lead[len(strings.TrimRightFunc(lead, isKeyRune)):]
+	for _, w := range letterRunRe.FindAllString(key, -1) { // splits sessionId
 		if loginWordRe.MatchString(w) {
 			return false
 		}
 	}
-	lead := strings.TrimRight(before, " \t\"'`:=#/([{<")
 	if strings.HasSuffix(lead, "HEAD is now at") { // git checkout and reset
 		return true
 	}
@@ -189,6 +196,10 @@ func identifierContext(text string, start, end int) bool {
 
 func isASCIILetter(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+}
+
+func isKeyRune(r rune) bool {
+	return isASCIILetter(r) || (r >= '0' && r <= '9') || strings.ContainsRune("_.-", r)
 }
 
 // pronounceable reports whether the letters of piece can be words. Random
@@ -226,10 +237,46 @@ func looksLikeCode(text string, start, end int) bool {
 		}
 		rest = string(b)
 	}
-	for piece := range strings.FieldsFuncSeq(rest, func(r rune) bool { return strings.ContainsRune("/._-=+", r) }) {
+	return allCodePieces(rest)
+}
+
+// allCodePieces reports whether every piece of a path or name is made of words.
+func allCodePieces(s string) bool {
+	for piece := range strings.FieldsFuncSeq(s, func(r rune) bool { return strings.ContainsRune("/._-=+", r) }) {
 		if !wordRe.MatchString(piece) || !pronounceable(piece) {
+			return false
+		}
+		if len(piece) >= longPiece && !englishLike(piece) {
 			return false
 		}
 	}
 	return true
+}
+
+// commonPairs lists, for each letter, the letters that often follow it in
+// English words and code names.
+var commonPairs = [26]string{
+	"bcdgiklmnprstuvy", "abeijlorsuy", "acehikloprstuy", "adegilorsuvy", "abcdefgilmnopqrstvwxy",
+	"aefiloruty", "aeghilnorsuy", "aeiortuy", "abcdefgklmnoprstvxz", "aeou", "aeilnsy", "abcdefikloprstuvy",
+	"abeimnopsuy", "acdefgijklnostuvy", "abcdefgiklmnoprstuvwy", "aehiloprstuy", "u", "abcdefgiklmnorstuvy",
+	"acehiklmnopqstuwy", "acehilmorstuwxy", "abcdefgilmnprstx", "aeiory", "aehiklnors", "aceipty",
+	"aceilmnopst", "aeioyz",
+}
+
+// englishLike reports whether most neighbouring letters of piece are common
+// pairs. About a third of random pairs are.
+func englishLike(piece string) bool {
+	common, pairs := 0, 0
+	for i := 1; i < len(piece); i++ {
+		a, b := piece[i-1]|0x20, piece[i]|0x20
+		boundary := piece[i-1] >= 'a' && piece[i] >= 'A' && piece[i] <= 'Z' // camelCase
+		if a < 'a' || a > 'z' || b < 'a' || b > 'z' || boundary {
+			continue
+		}
+		pairs++
+		if strings.IndexByte(commonPairs[a-'a'], b) >= 0 {
+			common++
+		}
+	}
+	return common*4 >= pairs*3
 }

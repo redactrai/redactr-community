@@ -57,14 +57,11 @@ var (
 	countKeyRe = regexp.MustCompile(`tokens$|token_?count$|_(?:limit|size|len|length|count|ttl)$`)
 	// An absolute, home or relative directory, as a shell's PWD holds.
 	directoryRe = regexp.MustCompile(`^(?:/[a-z]+|(?:~|\.{1,2}|[A-Za-z]:)?(?:[/\\][\w.\- ]*){2,})$`)
-	// A word or an identifier made of words: identifier, STRING_LITERAL, eofToken.
-	plainWordRe = regexp.MustCompile(`^(?:[a-z]+(?:[A-Z][a-z]+)*|[A-Z]+)(?:_(?:[a-z]+|[A-Z]+))*$`)
 )
 
 // notSecret reports an assignment whose key says the value is no secret:
 // a number for a count (max_tokens: 128000), a word for a type
-// (token_type: Bearer_token) or for a parser's token (token: identifier), and
-// a directory for pwd.
+// (token_type: Bearer_token) and a directory for pwd.
 func notSecret(key, v string) bool {
 	name := strings.ToLower(camelRe.ReplaceAllString(keyNameRe.FindString(key), "${1}_${2}"))
 	v = strings.TrimRight(v, ",;.)}")
@@ -74,8 +71,6 @@ func notSecret(key, v string) bool {
 	switch name {
 	case "pwd", "oldpwd", "cwd_pwd":
 		return directoryRe.MatchString(v)
-	case "token":
-		return len(v) <= maxWordLen && plainWordRe.MatchString(v) && pronounceable(v)
 	}
 	return countKeyRe.MatchString(name) && strings.Trim(v, "0123456789,") == ""
 }
@@ -85,30 +80,38 @@ func trimQuote(v string) int { return len(strings.TrimRight(v, "\"'`")) }
 
 // urlPassword rejects "5173/@vite/client" and "8080?from=@a": digits then "/",
 // "?" or "#" are a port and a path or query that contains "@", not a password.
+// The same holds for digits then a delimiter that ends a URL in text or code.
 func urlPassword(v string) int {
-	if rest := strings.TrimLeft(v, "0123456789"); len(rest) < len(v) && rest != "" && strings.IndexByte("/?#", rest[0]) >= 0 {
+	if rest := strings.TrimLeft(v, "0123456789"); len(rest) < len(v) && rest != "" && strings.IndexByte("/?#'`,;|)<>]}", rest[0]) >= 0 {
 		return 0
 	}
 	return len(v)
 }
 
-var codePathRe = regexp.MustCompile(`^[a-z_]+\d*(?:\.[A-Za-z_]+\d*)+$`)
-
-// sessionValue accepts what a session or cookie can be: it has a digit, and it
-// is no reference, call or dotted name in code.
+// sessionValue accepts what a session or cookie can be: it has a digit and is
+// no reference, call or name made of words.
 func sessionValue(v string) int {
-	if secretValue(v) == 0 || hasDigit(v) == 0 || strings.ContainsAny(v, "()") || codePathRe.MatchString(v) {
+	if secretValue(v) == 0 || hasDigit(v) == 0 || strings.ContainsAny(v, "()") || isCodeName(v) {
 		return 0
 	}
 	return len(v)
 }
 
-// spokenSessionValue also wants a letter, so that "session 2024-01-01" stays.
-func spokenSessionValue(v string) int {
-	if strings.IndexFunc(v, unicode.IsLetter) < 0 {
-		return 0
+// isCodeName reports whether v reads as a name in code, as handler2Factory and
+// user_profile_v2 do: most of its letters and digits are letters of words.
+func isCodeName(v string) bool {
+	chars, inWords := 0, 0
+	for _, r := range v {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			chars++
+		}
 	}
-	return sessionValue(v)
+	for _, run := range letterRunRe.FindAllString(v, -1) {
+		if len(run) >= 4 {
+			inWords += len(run)
+		}
+	}
+	return inWords >= 8 && inWords*10 >= chars*7 && pronounceable(v) && englishLike(v)
 }
 
 // spokenPassword accepts "password is X" only when X does not look like a word.

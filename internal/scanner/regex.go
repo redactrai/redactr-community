@@ -75,8 +75,13 @@ const (
 	keyDataLine = `(?:\r?\n[ \t]*)+(?:[A-Za-z0-9+/=]{32,}|[A-Za-z0-9+/=]+(?:[ \t]*\r?$|["'` + "`" + `]))|(?:(?:\\r)?\\n)+[A-Za-z0-9+/=]+`
 )
 
+// What cannot be in a URL user name: the parts of a URL, and the delimiters
+// around one in text and code.
+const urlUserStop = `\s/:@"?#'(),<>\[\]` + "`"
+
 // Names whose value lets its holder in as a logged-in user.
-const sessionName = `(?:sess(?:ion)?(?:[_-]?id)?|sessid|(?:\b|_)sid|cookie|[cx]srf(?:[_-]?(?:id|token))?)`
+// The name starts a word (not "assess" or "possession") or a camelCase part.
+const sessionName = `(?:(?:\b|_)(?:php|j)?(?:sess(?:ion)?(?:[_-]?id)?|sid|cookie)|(?-i:Sess(?:ion)?(?:I[Dd])?|Cookie)|[cx]srf(?:[_-]?(?:id|token))?)`
 
 // DefaultPatterns returns the ~30 built-in regex pattern definitions.
 func DefaultPatterns() []PatternDef {
@@ -106,8 +111,8 @@ func DefaultPatterns() []PatternDef {
 		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote, Credential: true, Literal: "-----BEGIN"},
 		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`, Credential: true, Literal: "eyJ"},
 		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|rediss?|amqps?)://(?:[^\s"]*@)?[^\s"<>]+`, Credential: true, Literal: "://"},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^\s/:@"?#]+:(?P<v>[^\s"]+)@`, Accept: urlPassword, Credential: true, Literal: "@"},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^\s/:@"?#]{12,})@`, Credential: true, Literal: "@"},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^` + urlUserStop + `]+:(?P<v>[^\s"]+)@`, Accept: urlPassword, Credential: true, Literal: "@"},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^` + urlUserStop + `]{12,})@`, Credential: true, Literal: "@"},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`, Credential: true, Literal: "="},
 		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
 		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:password|passwd|pwd|_pass\b)["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{4,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
@@ -117,8 +122,6 @@ func DefaultPatterns() []PatternDef {
 		// sees the value when a tool reads your .env/credentials files.
 		{Name: "ENV-SECRET", Pattern: `(?i)\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{6,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
 		{Name: "SESSION", Pattern: `(?i)` + sessionName + `["']?\s*[=:]\s*["']?(?P<v>[^\s'",;&\[\]{}<>]{8,})`, Accept: sessionValue, Keyed: true},
-		// Without "=" or ":" only a long value with letters counts.
-		{Name: "SESSION", Pattern: `(?i)` + sessionName + `[ \t]+["']?(?P<v>[A-Za-z0-9+/=_\-]{12,})`, Accept: spokenSessionValue, Keyed: true},
 		{Name: "IP-ADDRESS", Pattern: `\b(?:\d{1,3}\.){3}\d{1,3}\b`},
 		// IPv6: full form only (8 groups) — shortened forms match random hex
 		{Name: "IPV6-ADDRESS", Pattern: `\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){7}\b`},

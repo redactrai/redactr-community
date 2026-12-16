@@ -35,7 +35,7 @@ func TestSessionValuesAreRedacted(t *testing.T) {
 	s := New()
 	for _, secret := range []string{"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "550e8400-e29b-41d4-a716-446655440000", "Ab12cd34Ef56"} {
 		for _, prefix := range []string{
-			"session=", "session: ", "session ", "session_id=", "sessionId: ", "SESSIONID=", `"session_id": "`,
+			"session=", "session: ", "session_id=", "sessionId: ", "SESSIONID=", `"session_id": "`,
 			"Cookie: id=", "cookie: trace=", "Set-Cookie: request=", "sid=", "connect.sid=", "PHPSESSID=",
 			"JSESSIONID=", "csrf_id=", "auth_session_id=",
 		} {
@@ -46,12 +46,11 @@ func TestSessionValuesAreRedacted(t *testing.T) {
 	}
 }
 
-// A working directory is no password, and a plain word is no token.
+// A working directory is no password.
 func TestPathsAndWordsAreNotSecrets(t *testing.T) {
 	s := New()
 	for key, value := range map[string]string{
 		"pwd": "/Users/alex/code/app", "PWD": "/tmp", "OLDPWD": "/var/log", "cwd_pwd": "~/src/app",
-		"token": "identifier", "Token": "string_literal", "TOKEN": "IDENTIFIER",
 	} {
 		if sp := s.SpansKeyed(key, value); len(sp) != 0 {
 			t.Errorf("SpansKeyed(%q, %q) = %v", key, value, sp)
