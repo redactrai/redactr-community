@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"syscall"
@@ -207,8 +208,9 @@ func defaultShell(goos, env string) (string, string) {
 
 // runShellCommand runs args on this terminal. One argument is a line for the
 // user's shell; more are a program and its arguments, which a shell would split
-// and expand again. No argument opens the shell itself.
-func runShellCommand(env []string, args ...string) {
+// and expand again. No argument opens the shell itself. It returns the exit code
+// of the child.
+func runShellCommand(env []string, args ...string) int {
 	sh, flag := defaultShell(runtime.GOOS, os.Getenv("SHELL"))
 	var c *exec.Cmd
 	switch len(args) {
@@ -221,10 +223,31 @@ func runShellCommand(env []string, args ...string) {
 	}
 	c.Env = env
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err := c.Run()
 	var exit *exec.ExitError
-	if err := c.Run(); err != nil && !errors.As(err, &exit) {
-		fmt.Fprintln(os.Stderr, "redactr:", err)
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exit):
+		if code := exit.ExitCode(); code >= 0 {
+			return code
+		}
+		return 1 // ended by a signal
 	}
+	fmt.Fprintln(os.Stderr, "redactr:", err)
+	return 127
+}
+
+var envAssignRe = regexp.MustCompile(`^[A-Za-z_]\w*=`)
+
+// splitEnv takes leading VAR=value arguments off a command, as a shell does. A
+// single argument is a shell line and stays whole.
+func splitEnv(args []string) (env, rest []string) {
+	n := 0
+	for n < len(args)-1 && envAssignRe.MatchString(args[n]) {
+		n++
+	}
+	return args[:n:n], args[n:]
 }
 
 // runRun ensures the proxy is up, then launches the given command in a shell that
@@ -232,6 +255,7 @@ func runShellCommand(env []string, args ...string) {
 // For GUI tools, it prints an informational note instead of injecting proxy env
 // (GUI apps cannot inherit terminal env vars; the system proxy daemon protects them).
 func runRun(args []string) {
+	env, args := splitEnv(args)
 	if len(args) == 0 {
 		fmt.Println("usage: redactr run <command> [args...]    e.g. redactr run claude")
 		return
@@ -241,27 +265,28 @@ func runRun(args []string) {
 		fmt.Fprintf(os.Stderr, "note: %s is a GUI tool — env vars don't reach GUI apps.\n", args[0])
 		fmt.Fprintln(os.Stderr, "      GUI tools are protected by the system proxy when the daemon is enabled.")
 		fmt.Fprintln(os.Stderr, "      Ensure it's on with: redactr enable")
-		runShellCommand(os.Environ(), args...)
-		return
+		os.Exit(runShellCommand(append(os.Environ(), env...), args...))
 	}
+	// The proxy variables come last, so that no argument turns redaction off.
+	runProxied(env, args...)
+}
+
+// runProxied runs a command behind the proxy and exits with its exit code.
+func runProxied(env []string, args ...string) {
 	cert, _ := caPaths()
 	addr, stop := ensureProxy()
-	runShellCommand(append(os.Environ(), cli.ProxyEnv(addr, cert)...), args...)
+	code := runShellCommand(append(append(os.Environ(), env...), cli.ProxyEnv(addr, cert)...), args...)
 	if stop != nil {
 		close(stop)
 	}
+	os.Exit(code)
 }
 
 // runShell ensures the proxy is up, then opens an interactive shell with the
 // proxy environment attached.
 func runShell() {
 	cli.MaybeShowFirstRun()
-	cert, _ := caPaths()
-	addr, stop := ensureProxy()
-	runShellCommand(append(os.Environ(), cli.ProxyEnv(addr, cert)...))
-	if stop != nil {
-		close(stop)
-	}
+	runProxied(nil)
 }
 
 // runDaemon is the hidden handler invoked by daemon.Start — runs the proxy in the
@@ -474,11 +499,12 @@ func runScan(args []string) {
 	}
 	// report-only (default)
 	var all []filescan.Finding
+	failed := false
 	for _, p := range paths {
 		found, err := filescan.Scan(p, sc)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "scan error:", err)
-			os.Exit(1)
+			failed = true
 		}
 		all = append(all, found...)
 	}
@@ -487,6 +513,11 @@ func runScan(args []string) {
 	}
 	if len(all) > 0 {
 		fmt.Fprintf(os.Stderr, "\n%d secret(s) found.\n", len(all))
+	}
+	if failed {
+		fmt.Fprintln(os.Stderr, "Some files were NOT scanned. See the errors above.")
+	}
+	if failed || len(all) > 0 {
 		os.Exit(1)
 	}
 	fmt.Println("no secrets found.")

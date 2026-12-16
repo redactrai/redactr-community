@@ -2,6 +2,8 @@ package filescan
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -74,9 +76,10 @@ type textFile struct {
 }
 
 // walk calls fn for every text file under root that is safe to read and rewrite.
-// It skips VCS and dependency folders, symlinks, big files and binary files.
+// It skips VCS and dependency folders, symlinks and binary files.
 // The root itself may be a link: the user named it. An error from fn stops the
-// walk; failed is called for each file or folder that cannot be read.
+// walk; failed is called for each file or folder that cannot be read, and for
+// each text file that is too big to inspect.
 func walk(root string, fn func(textFile) error, failed func(error)) error {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -107,7 +110,20 @@ func walk(root string, fn func(textFile) error, failed func(error)) error {
 			failed(err)
 			return nil
 		}
-		if info.Size() == 0 || info.Size() > maxFileSize {
+		if info.Size() == 0 {
+			return nil
+		}
+		shown := path
+		if rel, err := filepath.Rel(real, path); err == nil {
+			shown = filepath.Join(name, rel) // report under the name given
+		}
+		if info.Size() > maxFileSize {
+			switch head, err := readHead(path); {
+			case err != nil:
+				failed(err)
+			case !looksBinary(head):
+				failed(fmt.Errorf("%s: larger than %d MB: not inspected", shown, maxFileSize>>20))
+			}
 			return nil
 		}
 		b, err := os.ReadFile(path)
@@ -118,17 +134,26 @@ func walk(root string, fn func(textFile) error, failed func(error)) error {
 		if looksBinary(b) {
 			return nil
 		}
-		f := textFile{path: path, real: path, data: b, mode: info.Mode()}
-		if rel, err := filepath.Rel(real, path); err == nil {
-			f.path = filepath.Join(name, rel) // report under the name given
-		}
-		return fn(f)
+		return fn(textFile{path: shown, real: path, data: b, mode: info.Mode()})
 	})
 }
 
-// Scan walks root (file or dir) and returns all findings. sc is the shared scanner.
+// readHead returns the bytes that looksBinary reads.
+func readHead(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, 8000))
+}
+
+// Scan walks root (file or dir) and returns all findings. sc is the shared
+// scanner. A file that cannot be inspected does not stop the walk: the error
+// names each one, and the findings of the other files are returned with it.
 func Scan(root string, sc *scanner.RegexScanner) ([]Finding, error) {
 	var out []Finding
+	var failures []error
 	err := walk(root, func(file textFile) error {
 		text := string(file.data)
 		res, err := sc.Scan(text)
@@ -140,8 +165,8 @@ func Scan(root string, sc *scanner.RegexScanner) ([]Finding, error) {
 			out = append(out, Finding{Path: file.path, Line: sort.SearchInts(breaks, f.Start) + 1, Label: f.Label})
 		}
 		return nil
-	}, func(error) {}) // the report covers what can be read
-	return out, err
+	}, func(err error) { failures = append(failures, err) })
+	return out, errors.Join(append(failures, err)...)
 }
 
 // RedactTree rewrites every file under root that holds a secret. It returns the
