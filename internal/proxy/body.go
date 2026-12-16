@@ -43,6 +43,15 @@ func (n *node) text(key string) string {
 	return ""
 }
 
+// inside reports an end of input within a value as the error it is. Only the
+// first token of a new top-level value may return io.EOF.
+func inside(err error) error {
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
 // parse reads the next value from dec, recording where it sits in body.
 func parse(dec *json.Decoder, body []byte, depth int) (*node, error) {
 	if depth > maxDepth {
@@ -66,19 +75,19 @@ func parse(dec *json.Decoder, body []byte, depth int) (*node, error) {
 			if n.object {
 				k, err := dec.Token()
 				if err != nil {
-					return nil, err
+					return nil, inside(err)
 				}
 				key, _ := k.(string)
 				n.keys = append(n.keys, key)
 			}
 			kid, err := parse(dec, body, depth+1)
 			if err != nil {
-				return nil, err
+				return nil, inside(err)
 			}
 			n.kids = append(n.kids, kid)
 		}
 		if _, err := dec.Token(); err != nil { // closing delimiter
-			return nil, err
+			return nil, inside(err)
 		}
 	}
 	n.end = int(dec.InputOffset())

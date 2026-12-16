@@ -117,3 +117,14 @@ func TestE2E_StrictIgnoresOtherHosts(t *testing.T) {
 		}
 	}
 }
+
+// A cut-off value after a complete one was never inspected.
+func TestE2E_StrictRefusesTruncatedJSON(t *testing.T) {
+	t.Setenv("REDACTR_STRICT", "1")
+	for _, tail := range []string{`{`, `[`, `{"a"`, `{"a":`, `{"a":1`, `{"a":1,`, `["x"`, `"abc`} {
+		resp, _, hit := send(t, http.MethodPost, `{"a":1}`+"\n"+tail, nil)
+		if resp.StatusCode != http.StatusForbidden || hit {
+			t.Errorf("%q: status %d, upstream hit %v", tail, resp.StatusCode, hit)
+		}
+	}
+}

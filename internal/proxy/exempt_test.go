@@ -40,3 +40,14 @@ func TestHandleBody_OpaqueFields(t *testing.T) {
 		}
 	}
 }
+
+// Truncated arguments are not JSON: the whole string is scanned.
+func TestHandleBody_TruncatedArguments(t *testing.T) {
+	const key = "AKIAIOSFODNN7EXAMPLE"
+	for _, args := range []string{`{}{\"k\":\"` + key, `{\"a\":1} [\"` + key + `\"`} {
+		body := `{"messages":[{"role":"assistant","content":[{"type":"function","arguments":"` + args + `"}]}]}`
+		if out := redactBody(t, body); strings.Contains(out, key) {
+			t.Errorf("leaked: %s", out)
+		}
+	}
+}
