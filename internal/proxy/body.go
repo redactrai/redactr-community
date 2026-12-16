@@ -158,6 +158,29 @@ func isBase64(s string) bool {
 	return pad <= 2 && (chars+pad)%4 == 0
 }
 
+// Media is never this short; a key or a password is.
+const (
+	minPayload    = 64
+	minURLPayload = 256 // "-" and "_" also join ordinary words
+)
+
+var urlAlphabet = strings.NewReplacer("-", "+", "_", "/")
+
+// payload redacts a value that its neighbours mark as inline binary. The mark
+// is only trusted when the value is encoded like one.
+func (r *redactor) payload(n *node) {
+	if n.str == nil {
+		r.content(n)
+		return
+	}
+	s := *n.str
+	if len(s) >= minPayload && isBase64(s) || len(s) >= minURLPayload && isBase64(urlAlphabet.Replace(s)) {
+		r.credentials(n)
+		return
+	}
+	r.str(n, "")
+}
+
 // str redacts one string value. key, when set, is its member name in tool data:
 // it gives keyword rules their context ({"password": "..."}).
 func (r *redactor) str(n *node, key string) {
@@ -308,8 +331,8 @@ func (r *redactor) content(n *node) {
 			} else if kid.str == nil {
 				r.content(kid)
 			}
-		case key == "data" && binary:
-		case key == "result" && n.text("type") == "image_generation_call": // base64
+		case key == "data" && binary, key == "result" && n.text("type") == "image_generation_call":
+			r.payload(kid)
 		case (key == "variables" || key == "attributes" || key == "output") && kid.object:
 			r.data(kid, "", true)
 		case key == "arguments":

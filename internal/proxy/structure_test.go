@@ -23,7 +23,7 @@ func TestHandleBody_ProviderReferencesUnchanged(t *testing.T) {
 	const c = "keep.user@example.org"
 	body := `{"input":[{"type":"code_interpreter_call","container_id":"` + c + `"},
 		{"type":"mcp_approval_response","approval_request_id":"` + c + `","approve":true},
-		{"type":"image_generation_call","id":"a","result":"` + c + `"},
+		{"type":"image_generation_call","id":"a","result":"` + payload + `"},
 		{"role":"user","content":[{"type":"tool_reference","tool_name":"` + c + `"},{"type":"input_file","file_url":"` + c + `"}]}]}`
 	if out := redactBody(t, body); out != body {
 		t.Errorf("reference was rewritten:\n%s", out)
@@ -64,7 +64,7 @@ func TestHandleBody_FormatDoesNotHideData(t *testing.T) {
 	if strings.Contains(out, canary) {
 		t.Errorf("leaked: %s", out)
 	}
-	audio := `{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"format":"wav","data":"keep.user@example.org"}}]}]}`
+	audio := `{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"format":"wav","data":"` + payload + `"}}]}]}`
 	if out := redactBody(t, audio); out != audio {
 		t.Errorf("audio was rewritten: %s", out)
 	}

@@ -64,6 +64,8 @@ func TestHandleBody_NoEditOutsideContent(t *testing.T) {
 const (
 	canary     = "canary.user@example.com"
 	keepCanary = "keep.user@example.org"
+	// payload stands for inline binary data.
+	payload = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJiVBORw0KGgoAAAANSUhEUg=="
 )
 
 var formats = map[string]string{
@@ -74,7 +76,7 @@ var formats = map[string]string{
 			{"type":"tool_use","id":"##","name":"##","input":{"command":"@@","nested":{"list":["@@"],"type":"@@","id":"@@"}}}]},
 		{"role":"user","content":[{"type":"tool_result","tool_use_id":"##","content":[{"type":"text","text":"@@"}]},
 			{"type":"document","title":"@@","context":"@@","source":{"type":"text","media_type":"text/plain","data":"@@"}},
-			{"type":"image","source":{"type":"base64","media_type":"image/png","data":"##"}}]}]}`,
+			{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + payload + `"}}]}]}`,
 	"openai-chat": `{"messages":[{"role":"system","content":"@@"},
 		{"role":"assistant","content":null,"tool_calls":[{"id":"##","type":"function","function":{"name":"##","arguments":"{\"cmd\":\"@@\"}"}}],"function_call":{"name":"##","arguments":"{\"q\":\"@@\"}"}},
 		{"role":"tool","tool_call_id":"##","content":"@@"}]}`,
@@ -87,7 +89,7 @@ var formats = map[string]string{
 	"gemini": `{"systemInstruction":{"parts":[{"text":"@@"}]},"contents":[{"role":"user","parts":[{"text":"@@"},
 		{"functionCall":{"name":"##","args":{"q":"@@"}}},
 		{"functionResponse":{"name":"##","response":{"out":"@@"}}},
-		{"inlineData":{"mimeType":"image/png","data":"##"}}]}]}`,
+		{"inlineData":{"mimeType":"image/png","data":"` + payload + `"}}]}]}`,
 	"code-assist": `{"model":"m","request":{"contents":[{"role":"user","parts":[{"text":"@@"}]}]}}`,
 	"batch":       `{"requests":[{"custom_id":"##","params":{"system":"@@","messages":[{"role":"user","content":"@@"}]}}]}`,
 }

@@ -51,3 +51,29 @@ func TestHandleBody_TruncatedArguments(t *testing.T) {
 		}
 	}
 }
+
+// A binary hint does not hide a value that is not an encoded payload.
+func TestHandleBody_DataMustBeBase64(t *testing.T) {
+	const key = "AKIAIOSFODNN7EXAMPLE" // only letters and digits
+	blob := strings.Repeat("iVBORw0KGgoAAAANSUhEUg", 4)
+	for name, part := range map[string]string{
+		"mimeType":  `{"inlineData":{"mimeType":"text/plain","data":"@@"}}`,
+		"mime_type": `{"inline_data":{"mime_type":"text/plain","data":"@@"}}`,
+		"format":    `{"type":"input_audio","input_audio":{"format":"wav","data":"@@"}}`,
+		"base64":    `{"type":"document","source":{"type":"base64","data":"@@"}}`,
+		"result":    `{"type":"image_generation_call","result":"@@"}`,
+	} {
+		body := `{"messages":[{"role":"user","content":[` + part + `]}]}`
+		for _, secret := range []string{key, "my key is " + key, strings.Repeat("A", 70) + " " + key} {
+			if out := redactBody(t, strings.Replace(body, "@@", secret, 1)); strings.Contains(out, key) {
+				t.Errorf("%s: leaked: %s", name, out)
+			}
+		}
+		for _, payload := range []string{blob, strings.Repeat("_-9j4AAQSkZJRgAB", 20)} {
+			in := strings.Replace(body, "@@", payload, 1)
+			if out := redactBody(t, in); out != in {
+				t.Errorf("%s: payload was rewritten: %s", name, out)
+			}
+		}
+	}
+}
