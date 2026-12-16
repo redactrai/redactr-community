@@ -90,11 +90,11 @@ func (h *bodyHandler) inspect(header http.Header, body []byte) ([]byte, int, err
 	return out, n, nil
 }
 
-// refuse is the answer in strict mode to a request that cannot be inspected.
-func refuse(req *http.Request, reason error) *http.Response {
+// refuse is the answer to a request that is not forwarded; why says who blocked it.
+func refuse(req *http.Request, why string, reason error) *http.Response {
 	body, _ := json.Marshal(map[string]any{"error": map[string]string{ // strings always encode
 		"type":    "redactr_blocked",
-		"message": "redactr blocked this request: " + reason.Error(),
+		"message": why + " blocked this request: " + reason.Error(),
 	}})
 	return goproxy.NewResponse(req, "application/json", http.StatusForbidden, string(body))
 }
@@ -204,7 +204,7 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 		// chunked request has no length that would give it away.
 		if readErr != nil {
 			ctx.UserData = statusBlocked
-			return req, refuse(req, fmt.Errorf("cannot read body: %w", readErr))
+			return req, refuse(req, "redactr", fmt.Errorf("cannot read body: %w", readErr))
 		}
 		switch {
 		case websocket:
@@ -217,7 +217,7 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 			// A websocket upgrade is a GET; only a GET without a body passes.
 			if strict && (websocket || req.Method != http.MethodGet || len(body) > 0) {
 				ctx.UserData = statusBlocked
-				return req, refuse(req, skipped)
+				return req, refuse(req, "redactr strict mode", skipped)
 			}
 		} else if n > 0 {
 			status = statusFull
