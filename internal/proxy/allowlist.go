@@ -55,6 +55,21 @@ func (a *Allowlist) Match(hostport string) bool {
 	return false
 }
 
+// Exempts reports whether a NO_PROXY entry would send traffic for an
+// allow-listed host around the proxy: "*", such a host, or a domain above one.
+func (a *Allowlist) Exempts(entry string) bool {
+	e := strings.TrimPrefix(strings.TrimPrefix(hostOnly(strings.TrimSpace(entry)), "*"), ".")
+	if strings.TrimSpace(entry) == "*" || a.Match(e) {
+		return true
+	}
+	for _, p := range a.patterns {
+		if strings.HasSuffix("."+strings.TrimPrefix(p, "*."), "."+e) {
+			return true
+		}
+	}
+	return false
+}
+
 // LoadAllowlist returns defaults plus any user entries in path (one host/line).
 func LoadAllowlist(path string) *Allowlist {
 	hosts := append([]string(nil), DefaultAllowHosts...)

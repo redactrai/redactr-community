@@ -41,7 +41,7 @@ func TestTable_NotInspectedIsReported(t *testing.T) {
 		if (err != nil) != c.fails || len(found) == 0 {
 			t.Errorf("%s: scan: %d findings, err %v", name, len(found), err)
 		}
-		n, err := filescan.RedactTree(dir, scanner.New(), func(string, int) {}, func(string, int) {})
+		n, err := filescan.RedactTree(dir, scanner.New(), func(string, int) {}, func(string, int) {}, func(string) {})
 		if (err != nil) != c.fails || n == 0 {
 			t.Errorf("%s: redact: n=%d err %v", name, n, err)
 		}
@@ -53,7 +53,7 @@ func TestTable_MissingRoot(t *testing.T) {
 	if _, err := filescan.Scan(missing, scanner.New(), func(string) {}); err == nil {
 		t.Error("scan of a missing root succeeded")
 	}
-	if _, err := filescan.RedactTree(missing, scanner.New(), func(string, int) {}, func(string, int) {}); err == nil {
+	if _, err := filescan.RedactTree(missing, scanner.New(), func(string, int) {}, func(string, int) {}, func(string) {}); err == nil {
 		t.Error("redact of a missing root succeeded")
 	}
 	if _, err := filescan.Scan(t.TempDir(), scanner.New(), func(string) {}); err != nil {

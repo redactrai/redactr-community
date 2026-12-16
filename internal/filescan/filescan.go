@@ -225,7 +225,8 @@ func Scan(root string, sc *scanner.RegexScanner, link func(path string)) ([]Find
 // number of redactions and calls report for each changed file. Lock files stay
 // unchanged; skipped is called for each one that holds a secret. A file that
 // cannot be read or written does not stop the walk: the error names each one.
-func RedactTree(root string, sc *scanner.RegexScanner, report, skipped func(path string, n int)) (int, error) {
+// Symlinks are never written through; link is called as in Scan.
+func RedactTree(root string, sc *scanner.RegexScanner, report, skipped func(path string, n int), link func(path string)) (int, error) {
 	total := 0
 	var failures []error
 	failed := func(err error) { failures = append(failures, err) }
@@ -244,7 +245,7 @@ func RedactTree(root string, sc *scanner.RegexScanner, report, skipped func(path
 			report(f.path, n)
 		}
 		return nil
-	}, failed, func(string) {}) // links are never rewritten; Scan names them
+	}, failed, link)
 	return total, errors.Join(append(failures, err)...)
 }
 

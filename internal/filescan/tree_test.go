@@ -32,7 +32,7 @@ func TestRedactTree_neverTouchesGitOrSymlinks(t *testing.T) {
 		t.Skip("symlinks unavailable")
 	}
 
-	total, err := filescan.RedactTree(tmp, scanner.New(), func(string, int) {}, func(string, int) {})
+	total, err := filescan.RedactTree(tmp, scanner.New(), func(string, int) {}, func(string, int) {}, func(string) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestScanAndRedact_symlinkRoot(t *testing.T) {
 		if err := os.WriteFile(env, []byte(secret), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {}, func(string, int) {})
+		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {}, func(string, int) {}, func(string) {})
 		if b, _ := os.ReadFile(env); err != nil || n != 1 || strings.Contains(string(b), "sup3rs3cretval123") {
 			t.Errorf("redact %s: n=%d err=%v %q", root, n, err, b)
 		}
@@ -96,7 +96,7 @@ func TestRedactTree_keepsLockFiles(t *testing.T) {
 	}
 	roots := []string{tmp, filepath.Join(tmp, "go.sum")} // a named lock file too
 	for _, root := range roots {
-		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {}, func(string, int) {})
+		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {}, func(string, int) {}, func(string) {})
 		if err != nil || n != 0 {
 			t.Errorf("redact %s: n=%d err=%v", root, n, err)
 		}
@@ -152,7 +152,7 @@ func TestRedactTree_reportsSkippedLockFiles(t *testing.T) {
 			if found > 0 {
 				skipped = append(skipped, filepath.Base(path))
 			}
-		})
+		}, func(string) {})
 		if err != nil || n != 0 || len(skipped) != want {
 			t.Errorf("redact %s: n=%d err=%v skipped=%v, want %d", root, n, err, skipped, want)
 		}
@@ -188,7 +188,7 @@ func TestRedactTree_writesTheFileItRead(t *testing.T) {
 	dir := base + sep + "link" + sep + ".." + sep + "proj" // Join would clean it
 	for _, root := range []string{dir, dir + sep + ".env"} {
 		mustWrite(real, secret)
-		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {}, func(string, int) {})
+		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {}, func(string, int) {}, func(string) {})
 		if b, _ := os.ReadFile(real); err != nil || n != 1 || strings.Contains(string(b), "sup3rs3cretval123") {
 			t.Errorf("redact %s: n=%d err=%v %q", root, n, err, b)
 		}
@@ -219,7 +219,7 @@ func TestRedactTree_continuesAfterAFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
-	n, err := filescan.RedactTree(tmp, scanner.New(), func(string, int) {}, func(string, int) {})
+	n, err := filescan.RedactTree(tmp, scanner.New(), func(string, int) {}, func(string, int) {}, func(string) {})
 	if n != 1 {
 		t.Errorf("redactions = %d, want 1", n)
 	}
@@ -263,7 +263,7 @@ func TestRedactTree_namesAndLinks(t *testing.T) {
 	}
 	for _, redact := range []func() (int, error){
 		func() (int, error) {
-			return filescan.RedactTree(lock, scanner.New(), func(string, int) {}, func(string, int) {})
+			return filescan.RedactTree(lock, scanner.New(), func(string, int) {}, func(string, int) {}, func(string) {})
 		},
 		func() (int, error) { return filescan.RedactFile(lock, scanner.New()) },
 	} {
@@ -317,5 +317,37 @@ func TestScan_namesSkippedLinks(t *testing.T) {
 	slices.Sort(named)
 	if err != nil || !slices.Equal(named, want) {
 		t.Errorf("named %v, want %v (err %v)", named, want, err)
+	}
+}
+
+// Redact mode names a link that leads out of the root; a target inside the root
+// is redacted by the walk, so its link needs no warning.
+func TestRedactTree_symlinks(t *testing.T) {
+	const secret = "DB_PASSWORD=sup3rs3cretval123\n"
+	root, outside := t.TempDir(), filepath.Join(t.TempDir(), ".env")
+	inside := filepath.Join(root, "config.env")
+	for _, p := range []string{outside, inside} {
+		if err := os.WriteFile(p, []byte(secret), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(root, ".env")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	if err := os.Symlink(inside, filepath.Join(root, "in.env")); err != nil {
+		t.Fatal(err)
+	}
+	var links []string
+	n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {}, func(string, int) {},
+		func(p string) { links = append(links, p) })
+	if err != nil || n != 1 || len(links) != 1 || links[0] != link {
+		t.Errorf("n=%d err=%v links=%v", n, err, links)
+	}
+	if b, _ := os.ReadFile(outside); string(b) != secret {
+		t.Errorf("outside file was rewritten: %q", b)
+	}
+	if b, _ := os.ReadFile(inside); strings.Contains(string(b), "sup3rs3cretval123") {
+		t.Errorf("inside target not redacted: %q", b)
 	}
 }

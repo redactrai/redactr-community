@@ -292,7 +292,9 @@ func runRun(args []string) {
 func runProxied(env []string, args ...string) {
 	cert, _ := caPaths()
 	addr, stop := ensureProxy()
-	code := runShellCommand(append(append(os.Environ(), env...), cli.ProxyEnv(addr, cert)...), args...)
+	child := append(os.Environ(), env...)
+	allow := proxy.LoadAllowlist(config.AllowPath())
+	code := runShellCommand(append(child, cli.ProxyEnv(addr, cert, child, allow)...), args...)
 	if stop != nil {
 		close(stop)
 	}
@@ -472,6 +474,10 @@ func runDoctor() {
 // runScan walks the given paths (default: ".") looking for secrets. With --redact
 // --yes it rewrites matching files in place. Without --redact it reports findings
 // and exits non-zero (CI/pre-commit friendly).
+func warnLink(path string) {
+	fmt.Fprintf(os.Stderr, "warning: %s: symlink not followed: not inspected\n", path)
+}
+
 func runScan(args []string) {
 	redactMode, yes := false, false
 	var paths []string
@@ -494,12 +500,15 @@ func runScan(args []string) {
 			fmt.Fprintln(os.Stderr, "refusing to modify files without --yes (this rewrites files in place). Re-run: redactr scan --redact --yes <path>")
 			os.Exit(2)
 		}
-		total, failed := 0, false
+		total, failed, links := 0, false, 0
 		for _, p := range paths {
 			n, err := filescan.RedactTree(p, sc, func(path string, n int) {
 				fmt.Printf("redacted %d in %s\n", n, path)
 			}, func(path string, n int) {
 				fmt.Fprintf(os.Stderr, "NOT redacted: lock file %s holds %d finding(s). Check it with: redactr scan %s\n", path, n, path)
+			}, func(path string) {
+				warnLink(path)
+				links++
 			})
 			total += n
 			if err != nil {
@@ -507,7 +516,11 @@ func runScan(args []string) {
 				failed = true
 			}
 		}
-		fmt.Printf("done: %d redactions written\n", total)
+		done := fmt.Sprintf("done: %d redactions written", total)
+		if links > 0 {
+			done += fmt.Sprintf(", %d symlink(s) not inspected", links)
+		}
+		fmt.Println(done)
 		if failed {
 			fmt.Fprintln(os.Stderr, "Some files were NOT redacted. See the errors above.")
 			os.Exit(1)
@@ -519,7 +532,7 @@ func runScan(args []string) {
 	failed, links := false, 0
 	for _, p := range paths {
 		found, err := filescan.Scan(p, sc, func(path string) {
-			fmt.Fprintf(os.Stderr, "warning: %s: symlink not followed: not inspected\n", path)
+			warnLink(path)
 			links++
 		})
 		if err != nil {

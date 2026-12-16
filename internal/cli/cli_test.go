@@ -1,8 +1,12 @@
 package cli
 
-import "strings"
+import (
+	"slices"
+	"strings"
+	"testing"
 
-import "testing"
+	"github.com/redactrai/redactr-community/internal/proxy"
+)
 
 func TestTelemetryBannerMentionsOptInAndAnonymous(t *testing.T) {
 	b := strings.ToLower(TelemetryBanner())
@@ -13,8 +17,23 @@ func TestTelemetryBannerMentionsOptInAndAnonymous(t *testing.T) {
 	}
 }
 
+// Inherited NO_PROXY entries stay, except those that would bypass the proxy.
+func TestProxyEnv_keepsInheritedNoProxy(t *testing.T) {
+	allow := proxy.NewAllowlist(append([]string{"llm.corp.example"}, proxy.DefaultAllowHosts...))
+	env := ProxyEnv("a", "c", []string{
+		"NO_PROXY=*,.corp.internal,10.0.0.0/8,anthropic.com,.openai.com,*.googleapis.com,API.ANTHROPIC.COM:443",
+		"no_proxy=llm.corp.example,x.githubcopilot.com,com,db.local, localhost",
+	}, allow)
+	const want = "localhost,127.0.0.1,::1,.corp.internal,10.0.0.0/8,db.local"
+	for _, name := range []string{"NO_PROXY=", "no_proxy="} {
+		if !slices.Contains(env, name+want) {
+			t.Errorf("want %s%s; got %v", name, want, env)
+		}
+	}
+}
+
 func TestProxyEnv(t *testing.T) {
-	env := ProxyEnv("http://127.0.0.1:8080", "/home/u/.redactr-community/ca.pem")
+	env := ProxyEnv("http://127.0.0.1:8080", "/home/u/.redactr-community/ca.pem", nil, proxy.NewAllowlist(proxy.DefaultAllowHosts))
 	joined := strings.Join(env, "\n")
 	for _, want := range []string{
 		"HTTPS_PROXY=http://127.0.0.1:8080",
