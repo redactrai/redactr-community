@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -219,7 +220,11 @@ func runShellCommand(env []string, args ...string) int {
 	case 1:
 		c = exec.Command(sh, flag, args[0])
 	default:
+		// exec.Command looks the program up in our PATH, so give it the child's.
+		old := os.Getenv("PATH")
+		_ = os.Setenv("PATH", pathOf(env))
 		c = exec.Command(args[0], args[1:]...)
+		_ = os.Setenv("PATH", old)
 	}
 	c.Env = env
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -236,6 +241,18 @@ func runShellCommand(env []string, args ...string) int {
 	}
 	fmt.Fprintln(os.Stderr, "redactr:", err)
 	return 127
+}
+
+// pathOf returns the PATH that a child with env gets: the last one counts.
+func pathOf(env []string) string {
+	path := ""
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		if k == "PATH" || runtime.GOOS == "windows" && strings.EqualFold(k, "PATH") {
+			path = v
+		}
+	}
+	return path
 }
 
 var envAssignRe = regexp.MustCompile(`^[A-Za-z_]\w*=`)

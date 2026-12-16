@@ -26,3 +26,27 @@ func TestRunShellCommandKeepsArguments(t *testing.T) {
 		}
 	}
 }
+
+// A PATH given to the command also decides which program it names.
+func TestRunShellCommandUsesNewPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script")
+	}
+	old, dir := t.TempDir(), t.TempDir()
+	for d, script := range map[string]string{old: "#!/bin/sh\nexit 3\n", dir: "#!/bin/sh\nexit 7\n"} {
+		if err := os.WriteFile(filepath.Join(d, "redactr-tool"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := old + string(os.PathListSeparator) + os.Getenv("PATH")
+	t.Setenv("PATH", path)
+	if code := runShellCommand(append(os.Environ(), "PATH="+dir), "redactr-tool", "x"); code != 7 {
+		t.Errorf("new PATH: exit %d, want 7", code)
+	}
+	if got := os.Getenv("PATH"); got != path {
+		t.Errorf("own PATH changed to %q", got)
+	}
+	if code := runShellCommand(os.Environ(), "redactr-tool", "x"); code != 3 {
+		t.Errorf("own PATH: exit %d, want 3", code)
+	}
+}

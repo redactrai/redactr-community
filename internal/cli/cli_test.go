@@ -22,6 +22,10 @@ func TestProxyEnv(t *testing.T) {
 		"NODE_EXTRA_CA_CERTS=/home/u/.redactr-community/ca.pem",
 		"SSL_CERT_FILE=/home/u/.redactr-community/ca.pem",
 		"SSL_CERT_DIR=",
+		"https_proxy=http://127.0.0.1:8080",
+		"http_proxy=http://127.0.0.1:8080",
+		"NO_PROXY=localhost,127.0.0.1,::1",
+		"no_proxy=localhost,127.0.0.1,::1",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("ProxyEnv missing %q; got %v", want, env)
