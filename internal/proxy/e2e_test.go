@@ -23,7 +23,15 @@ import (
 func startProxy(t *testing.T) *url.URL {
 	t.Helper()
 
-	tmp := t.TempDir()
+	proxyURL, _ := startProxyIn(t, t.TempDir())
+	return proxyURL
+}
+
+// startProxyIn is startProxy with a caller-supplied home dir; it also returns
+// the CA that signs the intercepted connections.
+func startProxyIn(t *testing.T, tmp string) (*url.URL, *certgen.CA) {
+	t.Helper()
+
 	// Redirect HOME so proxy's config/allowlist load from the temp dir, not the
 	// real $HOME. This avoids interference with user's ~/.redactr files.
 	t.Setenv("HOME", tmp)
@@ -59,7 +67,7 @@ func startProxy(t *testing.T) *url.URL {
 	if err != nil {
 		t.Fatalf("parse proxy addr %q: %v", addr, err)
 	}
-	return proxyURL
+	return proxyURL, ca
 }
 
 // TestE2E_RedactsThroughProxy proves that all four secret families are stripped

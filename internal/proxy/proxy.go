@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 
@@ -162,6 +163,11 @@ func New(ca *certgen.CA, find func(string) []Replacement, onRedact func(host str
 	// of a tool launched via run/shell that shares this terminal.
 	gp.Logger = log.New(io.Discard, "", 0)
 
+	// goproxy's default disables certificate verification. Tr serves requests
+	// and websocket upgrades, and ConnectDial reads this same config to reach
+	// an https:// HTTPS_PROXY.
+	gp.Tr.TLSClientConfig = upstreamTLSConfig()
+
 	// Build a tls.Certificate from our CA so goproxy can sign leaf certs.
 	tlsCert, err := buildTLSCert(ca)
 	if err != nil {
@@ -285,6 +291,24 @@ const (
 	statusFull        = "full"
 	statusPassthrough = "passthrough"
 )
+
+// upstreamTLSConfig verifies servers against the system roots. Go reads
+// SSL_CERT_FILE itself only on some Unix systems, so add it here for macOS and
+// Windows too.
+func upstreamTLSConfig() *tls.Config {
+	file := os.Getenv("SSL_CERT_FILE")
+	if file == "" {
+		return &tls.Config{} // nil RootCAs means the system roots
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		roots = x509.NewCertPool()
+	}
+	if b, err := os.ReadFile(file); err == nil {
+		roots.AppendCertsFromPEM(b)
+	}
+	return &tls.Config{RootCAs: roots}
+}
 
 // buildTLSCert converts our certgen.CA into a tls.Certificate that goproxy
 // can use to sign leaf certificates on-the-fly.
