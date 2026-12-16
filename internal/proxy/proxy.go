@@ -55,7 +55,7 @@ func (h *bodyHandler) handleBody(body []byte) ([]byte, int, error) {
 		return body, 0, nil
 	}
 	r := &redactor{find: h.find}
-	out, err := r.rewrite(body, func(n *node, _ string) { r.request(n) })
+	out, err := r.rewrite(body, func(n *node, _ string) { r.request(n, true) })
 	if err != nil {
 		return body, 0, err
 	}

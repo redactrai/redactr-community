@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"regexp"
 	"strings"
 
 	"github.com/redactrai/redactr-community/internal/scanner"
@@ -127,10 +128,6 @@ func isBase64DataURL(s string) bool {
 // it gives keyword rules their context ({"password": "..."}).
 func (r *redactor) str(n *node, key string) {
 	s := *n.str
-	// Claude Code's billing marker is a reserved control block, not user content.
-	if strings.HasPrefix(s, "x-anthropic-billing-header:") {
-		return
-	}
 	// Inline binary (images, audio, PDFs) cannot be scanned as text.
 	if isBase64DataURL(s) {
 		return
@@ -262,29 +259,57 @@ func (r *redactor) free(n *node, key string) {
 	}
 }
 
+// billingMarker matches a whole Claude Code billing marker: one line of
+// key=value pairs. Anything else after the prefix is scanned.
+var billingMarker = regexp.MustCompile(`^x-anthropic-billing-header:(?: ?[A-Za-z0-9_]+=[A-Za-z0-9._-]*;)+$`)
+
+// system redacts a top-level "system" value. The billing marker there is a
+// reserved control block that the provider rejects if it changes.
+func (r *redactor) system(n *node) {
+	isMarker := func(n *node) bool { return n != nil && n.str != nil && billingMarker.MatchString(*n.str) }
+	switch {
+	case isMarker(n):
+	case n.str != nil || n.object:
+		r.content(n)
+	default:
+		for _, block := range n.kids {
+			if block.text("type") != "text" || !isMarker(block.field("text")) {
+				r.content(block)
+			}
+		}
+	}
+}
+
 // request redacts the user-content fields of one API request object. Everything
-// else (model, tools, metadata, ...) is left untouched.
-func (r *redactor) request(n *node) {
+// else (model, tools, metadata, ...) is left untouched. top marks the body's own
+// object, as opposed to a request wrapped inside it.
+func (r *redactor) request(n *node, top bool) {
 	if !n.object {
 		return
 	}
 	for i, kid := range n.kids {
 		switch n.keys[i] {
-		case "system", "instructions", "prompt", "suffix", "input", "messages", "contents", "content",
+		case "system":
+			if top {
+				r.system(kid)
+			} else {
+				r.content(kid)
+			}
+		case "instructions", "prompt", "suffix", "input", "messages", "contents", "content",
 			"prediction", "systemInstruction", "system_instruction":
 			r.content(kid)
 		case "request", "batch", "input_config", "inputConfig": // Gemini wrappers
-			r.request(kid)
+			r.request(kid, false)
 		case "requests": // batches
 			if kid.object { // Gemini nests requests.requests
-				r.request(kid)
+				r.request(kid, false)
 				continue
 			}
 			for _, item := range kid.kids {
 				if p := item.field("params"); p != nil {
-					r.request(p)
+					r.request(p, false)
 				} else {
-					r.request(item)
+					r.request(item, false)
 				}
 			}
 		}
