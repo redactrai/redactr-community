@@ -79,6 +79,9 @@ const (
 // around one in text and code.
 const urlUserStop = `\s/:@"?#'(),<>\[\]` + "`"
 
+// A URL password. It never holds "://", so it cannot reach into a later URL.
+const urlPass = `(?:[^\s":]|:+(?:/:+)*(?:[^\s":/]|/[^\s":/]))*(?::+(?:/:+)*/?)?`
+
 // Names whose value lets its holder in as a logged-in user.
 // The name starts a word (not "assess" or "possession") or a camelCase part.
 const sessionName = `(?:(?:\b|_)(?:php|j)?(?:sess(?:ion)?(?:[_-]?id)?|sid|cookie)|(?-i:Sess(?:ion)?(?:I[Dd])?|Cookie)|[cx]srf(?:[_-]?(?:id|token))?)`
@@ -110,8 +113,8 @@ func DefaultPatterns() []PatternDef {
 		// belong to it, so code that merely quotes the header keeps its text.
 		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote, Credential: true, Literal: "-----BEGIN"},
 		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`, Credential: true, Literal: "eyJ"},
-		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|rediss?|amqps?)://(?:[^\s"]*@)?[^\s"<>]+`, Credential: true, Literal: "://"},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^` + urlUserStop + `]+:(?P<v>[^\s"]+)@`, Accept: urlPassword, Credential: true, Literal: "@"},
+		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb|postgres(?:ql)?|mysql|rediss?|amqps?)(?:\+[a-z0-9_]+)?://(?:[^\s"]*@)?[^\s"<>]+`, Credential: true, Literal: "://"},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^` + urlUserStop + `]+:(?P<v>` + urlPass + `)@`, Accept: urlPassword, Credential: true, Literal: "@"},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^` + urlUserStop + `]{12,})@`, Credential: true, Literal: "@"},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`, Credential: true, Literal: "="},
 		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue, Skip: notSecret, Keyed: true},

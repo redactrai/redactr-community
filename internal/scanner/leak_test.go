@@ -272,3 +272,32 @@ func TestRedact_URLQueryIsNotUserinfo(t *testing.T) {
 		}
 	}
 }
+
+// A password never reaches into a later URL.
+func TestRedact_URLPasswordStopsAtNextURL(t *testing.T) {
+	s := New()
+	for _, in := range []string{
+		"http://localhost:3000,http://admin:s3cretpw@10.0.0.5",
+		"ORIGINS=http://localhost:3000;https://admin:s3cretpw@db.example.com",
+		"http://a:1,http://b:2,https://admin:s3cretpw@db.example.com",
+		"https://admin:pa:/s3cretpw@git.example.com/r.git",
+		"postgresql+psycopg2://admin:s3cretpw@db:5432/app",
+		"mysql+pymysql://admin:s3cretpw@db/app",
+		"url = mysql+mysqldb://admin:s3cretpw@db/app",
+		"postgres+asyncpg://admin:s3cretpw@db/app",
+	} {
+		if out, _, _ := s.Redact(in); strings.Contains(out, "s3cretpw") {
+			t.Errorf("leaked: %q -> %q", in, out)
+		}
+	}
+	for _, in := range []string{
+		"http://localhost:3000,http://localhost:5173/@vite/client",
+		"http://localhost:3000,https://example.com?from=@alice",
+		"pip install git+https://github.com/o/r.git",
+		"the postgresql+psycopg2 and mysql+pymysql drivers",
+	} {
+		if out, _, _ := s.Redact(in); out != in {
+			t.Errorf("false positive: %q -> %q", in, out)
+		}
+	}
+}
