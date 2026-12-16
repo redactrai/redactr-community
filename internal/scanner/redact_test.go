@@ -96,7 +96,7 @@ func TestRedact_Prose_NoRedactions(t *testing.T) {
 
 func TestRedact_EnclosedMatchPrefersWidest(t *testing.T) {
 	s := scanner.New()
-	out, n, err := s.Redact("db postgres://user@example.com:5432/db done")
+	out, n, err := s.Redact("db postgres://user:pw@example.com:5432/db done")
 	if err != nil {
 		t.Fatal(err)
 	}

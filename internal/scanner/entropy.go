@@ -67,7 +67,7 @@ func entropyFindings(text string) []Finding {
 			if start != -1 {
 				end := i
 				token := text[start:end]
-				if isHighEntropy([]byte(token)) && !looksLikeCode(text, start, end) {
+				if isHighEntropy([]byte(token)) && !isChecksum(text, start, end) && !looksLikeCode(text, start, end) {
 					findings = append(findings, Finding{
 						Label:      "HIGH-ENTROPY",
 						Value:      token,
@@ -82,6 +82,29 @@ func entropyFindings(text string) []Finding {
 	}
 
 	return findings
+}
+
+var (
+	// A Go pseudo-version, and a subresource integrity value.
+	checksumRe = regexp.MustCompile(`^(?:v\d+\.\d+\.\d+-(?:[0-9A-Za-z.\-]+\.)?\d{14}-[0-9a-f]{12}(?:\+incompatible)?|(?:integrity=)?(?:sha256-[A-Za-z0-9+/]{43}=|sha384-[A-Za-z0-9+/]{64}|sha512-[A-Za-z0-9+/]{86}==))$`)
+	digestRe   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	commitRe   = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	usesRe     = regexp.MustCompile(`^[ \t]*(?:-[ \t]+)?uses:[ \t]*["']?[\w.\-]+/[\w./\-]+@$`)
+)
+
+// isChecksum reports public checksums in their exact shapes: a pseudo-version,
+// an integrity value, an image digest and the commit that pins a GitHub action.
+func isChecksum(text string, start, end int) bool {
+	token, before := text[start:end], text[:start]
+	switch {
+	case checksumRe.MatchString(token):
+		return true
+	case digestRe.MatchString(token):
+		return strings.HasSuffix(before, "@sha256:")
+	case commitRe.MatchString(token):
+		return usesRe.MatchString(before[strings.LastIndexByte(before, '\n')+1:])
+	}
+	return false
 }
 
 // isHighEntropy returns true when the token meets all entropy heuristic criteria.

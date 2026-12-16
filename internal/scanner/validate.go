@@ -41,7 +41,7 @@ func bareReference(v string) bool {
 // secretValue rejects values that are clearly not secrets: our own
 // placeholders, variable references and literals.
 func secretValue(v string) int {
-	if strings.HasPrefix(v, placeholderPrefix) || bareReference(v) {
+	if strings.HasPrefix(v, placeholderPrefix) || bareReference(v) || isTemplate(v) {
 		return 0
 	}
 	switch strings.ToLower(strings.TrimRight(v, ",;.)}")) {
@@ -49,6 +49,13 @@ func secretValue(v string) int {
 		return 0
 	}
 	return len(v)
+}
+
+// isTemplate reports a whole quoted command or template, which may hold spaces.
+func isTemplate(v string) bool {
+	return strings.Contains(v, " ") &&
+		(strings.HasPrefix(v, "$(") && strings.HasSuffix(v, ")") ||
+			strings.HasPrefix(v, "{{") && strings.HasSuffix(v, "}}"))
 }
 
 var (
@@ -82,7 +89,20 @@ func trimQuote(v string) int { return len(strings.TrimRight(v, "\"'`")) }
 // "?" or "#" are a port and a path or query that contains "@", not a password.
 // The same holds for digits then a delimiter that ends a URL in text or code.
 func urlPassword(v string) int {
+	if bareReference(v) {
+		return 0
+	}
 	if rest := strings.TrimLeft(v, "0123456789"); len(rest) < len(v) && rest != "" && strings.IndexByte("/?#'`,;|)<>]}", rest[0]) >= 0 {
+		return 0
+	}
+	return len(v)
+}
+
+// connectionString accepts a database URL whose password is literal.
+func connectionString(v string) int {
+	_, rest, _ := strings.Cut(v, "://")
+	_, pass, _ := strings.Cut(rest[:strings.LastIndexByte(rest, '@')], ":")
+	if urlPassword(pass+"@") == 0 || bareReference(pass) {
 		return 0
 	}
 	return len(v)

@@ -185,3 +185,95 @@ func TestRandomSessionValuesAreRedacted(t *testing.T) {
 		}
 	}
 }
+
+func TestTable_URLUserinfo(t *testing.T) {
+	checkTables(t, map[string]string{
+		"redis://:Zq8wXv2L@h:6379":                    "Zq8wXv2L",
+		"DSN=postgresql+asyncpg://u:Zq8wXv2L@db/app":  "Zq8wXv2L",
+		"ftp://bob:Zq8wXv2L@files.example/x":          "Zq8wXv2L",
+		"smtp://bob:Zq8wXv2L@mail:25":                 "Zq8wXv2L",
+		"git+ssh://bot:Zq8wXv2L@git.example/r.git":    "Zq8wXv2L",
+		"url = 'sftp://bob:pa<ss>Zq8wXv2L@h:22/path'": "Zq8wXv2L",
+	}, same(
+		`db := "postgres://localhost:5432/db"`,
+		"postgres://user@h/db",
+		`mongodb://host1:27017,host2:27017/db?replicaSet=rs0`,
+		"redis://localhost:6379/0",
+		`fmt.Sprintf("amqp://%s", host)`,
+		"postgres://localhost:5432/db?owner=@me",
+		"postgres://${DB_USER}:${DB_PASS}@db/app",
+		"git+ssh://git@build/x/y.git",
+		"ws://localhost:5173/@vite/client",
+	))
+}
+
+func TestTable_QuotedPasswords(t *testing.T) {
+	checkTables(t, map[string]string{
+		`password = "correct horse battery"`:               "horse battery",
+		`{"password": "ab\"cdZq8 efgh"}`:                   "efgh",
+		`DB_PASSWORD='it is "Zq8wXv" ok'`:                  "Zq8wXv",
+		`passwd: "it's-Zq8wXv2L"`:                          "Zq8wXv2L",
+		`SECRET_KEY = "ab'cd$ef-Zq8wXv2L"`:                 "Zq8wXv2L",
+		`password="Zq8wXv2L`:                               "Zq8wXv2L",
+		"DB_PASSWORD=correct horse battery\nX=1":           "horse battery",
+		"export SSH_PASSPHRASE=correct horse battery # me": "horse battery",
+		`password = "Zq8 wXv" # "note"`:                    "wXv",
+	}, map[string]string{
+		`"passwordHint": "Use at least 8 characters"`: "Use at least 8 characters",
+		`placeholder="Enter your password"`:           "Enter your password",
+		`password = "${DB_PASS}"`:                     "${DB_PASS}",
+		`password: "$(cat /run/secrets/pw)"`:          "cat /run/secrets/pw",
+		`password: "{{ vault_password }}"`:            "{{ vault_password }}",
+		`password = ""`:                               `""`,
+		`q := "password=" + password + "&user="`:      "+ password +",
+		`log("password=", "missing")`:                 `", "missing")`,
+		"DB_PASSWORD=abc12345 # rotate monthly":       "# rotate monthly",
+		"DB_PASSWORD=abc12345 ./run.sh --verbose":     "./run.sh --verbose",
+		"password = os.Getenv and more words":         "and more words",
+	})
+}
+
+func TestTable_ChecksumShapes(t *testing.T) {
+	const hex40 = "8f4b7f84864484a7bf31766abe9204da3cbe65b3"
+	const hex64 = "9b2c28efb0f8b1a7c4a1f3e6d5c4b3a29180706f5e4d3c2b1a09f8e7d6c5b4a3"
+	const b64 = "oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC"
+	keep := same(
+		"golang.org/x/exp v0.0.0-20230713183714-613f0c0eb8a1 // indirect",
+		"gopkg.in/x v1.2.4-0.20191109021931-daa7c04131f5+incompatible",
+		"example.com/m v2.0.0-rc.1.0.20230713183714-613f0c0eb8a1",
+		"FROM alpine@sha256:"+hex64,
+		"      - uses: actions/checkout@"+hex40+" # v4",
+		`<script integrity="sha384-`+b64+`" crossorigin>`,
+		"integrity sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+	)
+	checkTables(t, map[string]string{
+		"value " + hex64:              hex64,
+		"value " + hex40:              hex40,
+		"user@" + hex40:               hex40,
+		"sha384-" + b64 + "Ab1":       b64,
+		"sha256-" + b64:               b64,
+		"token=" + hex40 + " uses: x": hex40,
+	}, keep)
+}
+
+func TestTable_NetrcAndCurl(t *testing.T) {
+	checkTables(t, map[string]string{
+		"machine api.example.com login bob password Zq8wXv2L": "Zq8wXv2L",
+		"machine h\n  login bob\n  password Zq8wXv2L\n":       "Zq8wXv2L",
+		"default login anonymous password Zq8wXv2L":           "Zq8wXv2L",
+		"curl -u bob:Zq8wXv2L https://h":                      "Zq8wXv2L",
+		"curl -sSubob:Zq8wXv2L https://h":                     "Zq8wXv2L",
+		`curl --user "bob:pa ss Zq8wXv2L" https://h`:          "Zq8wXv2L",
+		"curl --user='bob:Zq8wXv2L' https://h":                "Zq8wXv2L",
+		`curl -u bob:"pa ss Zq8wXv2L" https://h`:              "Zq8wXv2L",
+		"curl 'https://h?a=1&b=2' \\\n  -u bob:Zq8wXv2L":      "Zq8wXv2L",
+	}, same(
+		"the login form password reset flow",
+		"by default login form password reset is on",
+		"docker run -u 1000:1000 alpine",
+		"curl -s https://h | xargs docker run -u 1000:1000",
+		"curl -u bob https://h",
+		`curl -u "$USER:$PASS" https://h`,
+		"curl -u bob:${TOKEN} https://h",
+	))
+}
