@@ -7,7 +7,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/redactrai/redactr-community/internal/scanner"
 )
@@ -61,7 +63,8 @@ func isLockFile(path string) bool {
 	switch filepath.Base(path) {
 	case "go.sum", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock",
 		"poetry.lock", "composer.lock", "Gemfile.lock", "npm-shrinkwrap.json",
-		"uv.lock", "Pipfile.lock", "bun.lock", "go.work.sum":
+		"uv.lock", "Pipfile.lock", "bun.lock", "go.work.sum",
+		"Podfile.lock", "flake.lock", ".terraform.lock.hcl", "mix.lock", "pubspec.lock":
 		return true
 	}
 	return false
@@ -75,12 +78,45 @@ type textFile struct {
 	mode fs.FileMode
 }
 
+// linkCovered reports whether a walk of root reads what the link at path leads
+// to: something inside root, outside the folders that are skipped.
+func linkCovered(root, path string) bool {
+	resolve := func(p string) (string, error) {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return "", err
+		}
+		return filepath.EvalSymlinks(abs)
+	}
+	base, err := resolve(root)
+	if err != nil {
+		return false
+	}
+	target, err := resolve(path)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.IsDir() && !info.Mode().IsRegular() {
+		return false
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
+	if !info.IsDir() {
+		rel = filepath.Dir(rel)
+	}
+	return !slices.ContainsFunc(strings.Split(rel, string(filepath.Separator)), skipDir)
+}
+
 // walk calls fn for every text file under root that is safe to read and rewrite.
 // It skips VCS and dependency folders, symlinks and binary files.
 // The root itself may be a link: the user named it. An error from fn stops the
 // walk; failed is called for each file or folder that cannot be read, and for
-// each text file that is too big to inspect.
-func walk(root string, fn func(textFile) error, failed func(error)) error {
+// each text file that is too big to inspect. link is called for each symlink
+// that leads to something the walk does not read.
+func walk(root string, fn func(textFile) error, failed, link func(error)) error {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		real = root // WalkDir deals with a root it cannot read
@@ -102,8 +138,16 @@ func walk(root string, fn func(textFile) error, failed func(error)) error {
 			}
 			return nil
 		}
+		shown := path
+		if rel, err := filepath.Rel(real, path); err == nil {
+			shown = filepath.Join(name, rel) // report under the name given
+		}
 		if !d.Type().IsRegular() {
-			return nil // a symlink could point outside root
+			// A symlink is not followed: it could point outside root.
+			if d.Type()&fs.ModeSymlink != 0 && !linkCovered(real, path) {
+				link(fmt.Errorf("%s: symlink not followed: not inspected", shown))
+			}
+			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
@@ -112,10 +156,6 @@ func walk(root string, fn func(textFile) error, failed func(error)) error {
 		}
 		if info.Size() == 0 {
 			return nil
-		}
-		shown := path
-		if rel, err := filepath.Rel(real, path); err == nil {
-			shown = filepath.Join(name, rel) // report under the name given
 		}
 		if info.Size() > maxFileSize {
 			switch head, err := readHead(path); {
@@ -154,6 +194,7 @@ func readHead(path string) ([]byte, error) {
 func Scan(root string, sc *scanner.RegexScanner) ([]Finding, error) {
 	var out []Finding
 	var failures []error
+	failed := func(err error) { failures = append(failures, err) }
 	err := walk(root, func(file textFile) error {
 		text := string(file.data)
 		res, err := sc.Scan(text)
@@ -165,7 +206,7 @@ func Scan(root string, sc *scanner.RegexScanner) ([]Finding, error) {
 			out = append(out, Finding{Path: file.path, Line: sort.SearchInts(breaks, f.Start) + 1, Label: f.Label})
 		}
 		return nil
-	}, func(err error) { failures = append(failures, err) })
+	}, failed, failed)
 	return out, errors.Join(append(failures, err)...)
 }
 
@@ -192,7 +233,7 @@ func RedactTree(root string, sc *scanner.RegexScanner, report, skipped func(path
 			report(f.path, n)
 		}
 		return nil
-	}, failed)
+	}, failed, func(error) {}) // links are never rewritten; Scan names them
 	return total, errors.Join(append(failures, err)...)
 }
 

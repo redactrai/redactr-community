@@ -133,7 +133,8 @@ func TestScan_lineNumbersAndManyFindings(t *testing.T) {
 func TestRedactTree_reportsSkippedLockFiles(t *testing.T) {
 	const secret = "DB_PASSWORD=sup3rs3cretval123\n"
 	tmp := t.TempDir()
-	locks := []string{"go.sum", "poetry.lock", "composer.lock", "Gemfile.lock"}
+	locks := []string{"go.sum", "poetry.lock", "composer.lock", "Gemfile.lock",
+		"Podfile.lock", "flake.lock", ".terraform.lock.hcl", "mix.lock", "pubspec.lock"}
 	for _, name := range locks {
 		if err := os.WriteFile(filepath.Join(tmp, name), []byte(secret), 0o644); err != nil {
 			t.Fatal(err)
@@ -267,6 +268,47 @@ func TestRedactTree_namesAndLinks(t *testing.T) {
 	} {
 		if n, err := redact(); n != 0 || err != nil {
 			t.Errorf("lock file through a link: n=%d err=%v", n, err)
+		}
+	}
+}
+
+// A link that leads to what the scan does not read is named. One that leads to a
+// scanned file is not.
+func TestScan_namesSkippedLinks(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	for _, p := range []string{filepath.Join(outside, "o.env"), filepath.Join(root, "node_modules", "m.env"), filepath.Join(root, "sub", "in.env")} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("DB_PASSWORD=sup3rs3cretval123\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, name string) {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+	}
+	link(filepath.Join(root, "sub", "in.env"), "file-in")
+	link("sub", "dir-in")
+	found, err := filescan.Scan(root, scanner.New())
+	if err != nil || len(found) == 0 {
+		t.Fatalf("links inside the root: %v %v", found, err)
+	}
+	link(filepath.Join(outside, "o.env"), "file-out")
+	link(outside, "dir-out")
+	link(filepath.Join("node_modules", "m.env"), "skipped-file")
+	link("node_modules", "skipped-dir")
+	link("gone", "broken")
+	_, err = filescan.Scan(root, scanner.New())
+	for _, name := range []string{"file-out", "dir-out", "skipped-file", "skipped-dir", "broken"} {
+		if err == nil || !strings.Contains(err.Error(), filepath.Join(root, name)+":") {
+			t.Errorf("%s not named: %v", name, err)
+		}
+	}
+	for _, name := range []string{"file-in", "dir-in"} {
+		if err != nil && strings.Contains(err.Error(), name) {
+			t.Errorf("%s named: %v", name, err)
 		}
 	}
 }
