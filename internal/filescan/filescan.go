@@ -78,8 +78,9 @@ type textFile struct {
 	mode fs.FileMode
 }
 
-// linkCovered reports whether a walk of root reads what the link at path leads
-// to: something inside root, outside the folders that are skipped.
+// linkCovered reports whether the link at path hides no text from a walk of
+// root: it leads to something inside root and outside the skipped folders, or to
+// what the walk never reads, such as a binary file or a device.
 func linkCovered(root, path string) bool {
 	resolve := func(p string) (string, error) {
 		abs, err := filepath.Abs(p)
@@ -97,8 +98,16 @@ func linkCovered(root, path string) bool {
 		return false
 	}
 	info, err := os.Stat(target)
-	if err != nil || !info.IsDir() && !info.Mode().IsRegular() {
+	if err != nil {
 		return false
+	}
+	if !info.IsDir() {
+		if !info.Mode().IsRegular() {
+			return true
+		}
+		if head, err := readHead(target); err == nil && looksBinary(head) {
+			return true
+		}
 	}
 	rel, err := filepath.Rel(base, target)
 	if err != nil || !filepath.IsLocal(rel) {
@@ -114,9 +123,9 @@ func linkCovered(root, path string) bool {
 // It skips VCS and dependency folders, symlinks and binary files.
 // The root itself may be a link: the user named it. An error from fn stops the
 // walk; failed is called for each file or folder that cannot be read, and for
-// each text file that is too big to inspect. link is called for each symlink
-// that leads to something the walk does not read.
-func walk(root string, fn func(textFile) error, failed, link func(error)) error {
+// each text file that is too big to inspect. link is called with the name of each
+// symlink that leads to text the walk does not read.
+func walk(root string, fn func(textFile) error, failed func(error), link func(string)) error {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		real = root // WalkDir deals with a root it cannot read
@@ -145,7 +154,7 @@ func walk(root string, fn func(textFile) error, failed, link func(error)) error 
 		if !d.Type().IsRegular() {
 			// A symlink is not followed: it could point outside root.
 			if d.Type()&fs.ModeSymlink != 0 && !linkCovered(real, path) {
-				link(fmt.Errorf("%s: symlink not followed: not inspected", shown))
+				link(shown)
 			}
 			return nil
 		}
@@ -191,7 +200,9 @@ func readHead(path string) ([]byte, error) {
 // Scan walks root (file or dir) and returns all findings. sc is the shared
 // scanner. A file that cannot be inspected does not stop the walk: the error
 // names each one, and the findings of the other files are returned with it.
-func Scan(root string, sc *scanner.RegexScanner) ([]Finding, error) {
+// Symlinks are not followed; link is called for each one whose text is not read,
+// which is no error.
+func Scan(root string, sc *scanner.RegexScanner, link func(path string)) ([]Finding, error) {
 	var out []Finding
 	var failures []error
 	failed := func(err error) { failures = append(failures, err) }
@@ -206,7 +217,7 @@ func Scan(root string, sc *scanner.RegexScanner) ([]Finding, error) {
 			out = append(out, Finding{Path: file.path, Line: sort.SearchInts(breaks, f.Start) + 1, Label: f.Label})
 		}
 		return nil
-	}, failed, failed)
+	}, failed, link)
 	return out, errors.Join(append(failures, err)...)
 }
 
@@ -233,7 +244,7 @@ func RedactTree(root string, sc *scanner.RegexScanner, report, skipped func(path
 			report(f.path, n)
 		}
 		return nil
-	}, failed, func(error) {}) // links are never rewritten; Scan names them
+	}, failed, func(string) {}) // links are never rewritten; Scan names them
 	return total, errors.Join(append(failures, err)...)
 }
 

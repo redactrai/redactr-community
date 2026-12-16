@@ -1,9 +1,11 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -48,5 +50,28 @@ func TestRunShellCommandUsesNewPath(t *testing.T) {
 	}
 	if code := runShellCommand(os.Environ(), "redactr-tool", "x"); code != 3 {
 		t.Errorf("own PATH: exit %d, want 3", code)
+	}
+}
+
+// A link that is not read is a warning, not a failure, and the result says so.
+func TestRunScanWarnsOnSkippedLinks(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "out")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = w, w
+	runScan([]string{root}) // a failure would end the test binary
+	os.Stdout, os.Stderr = stdout, stderr
+	w.Close()
+	out, _ := io.ReadAll(r)
+	for _, want := range []string{"warning: " + filepath.Join(root, "out") + ":", "no secrets found; 1 symlink(s) not read."} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("output %q lacks %q", out, want)
+		}
 	}
 }

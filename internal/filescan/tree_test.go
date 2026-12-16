@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,7 +66,7 @@ func TestScanAndRedact_symlinkRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for root, want := range map[string]string{dirLink: filepath.Join(dirLink, ".env"), fileLink: fileLink} {
-		found, err := filescan.Scan(root, scanner.New())
+		found, err := filescan.Scan(root, scanner.New(), func(string) {})
 		if err != nil || len(found) == 0 || found[0].Path != want {
 			t.Errorf("scan %s: %v %v, want findings in %s", root, found, err, want)
 		}
@@ -105,7 +106,7 @@ func TestRedactTree_keepsLockFiles(t *testing.T) {
 			t.Errorf("%s was rewritten: %q", name, b)
 		}
 	}
-	if found, err := filescan.Scan(tmp, scanner.New()); err != nil || len(found) < len(locks) {
+	if found, err := filescan.Scan(tmp, scanner.New(), func(string) {}); err != nil || len(found) < len(locks) {
 		t.Errorf("scan must report lock files: %v %v", found, err)
 	}
 }
@@ -116,7 +117,7 @@ func TestScan_lineNumbersAndManyFindings(t *testing.T) {
 	if err := os.WriteFile(p, []byte(strings.Repeat("token=Ab1000000001\n", lines)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	found, err := filescan.Scan(p, scanner.New())
+	found, err := filescan.Scan(p, scanner.New(), func(string) {})
 	if err != nil || len(found) == 0 {
 		t.Fatal(len(found), err)
 	}
@@ -251,7 +252,7 @@ func TestRedactTree_namesAndLinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(other, "go.sum"), lock); err != nil {
 		t.Fatal(err)
 	}
-	found, err := filescan.Scan(base+string(filepath.Separator)+"link"+string(filepath.Separator)+"..", scanner.New())
+	found, err := filescan.Scan(base+string(filepath.Separator)+"link"+string(filepath.Separator)+"..", scanner.New(), func(string) {})
 	if err != nil || len(found) == 0 {
 		t.Fatal(found, err)
 	}
@@ -273,7 +274,7 @@ func TestRedactTree_namesAndLinks(t *testing.T) {
 }
 
 // A link that leads to what the scan does not read is named. One that leads to a
-// scanned file is not.
+// scanned file or to a binary one is not. A link is no error.
 func TestScan_namesSkippedLinks(t *testing.T) {
 	root, outside := t.TempDir(), t.TempDir()
 	for _, p := range []string{filepath.Join(outside, "o.env"), filepath.Join(root, "node_modules", "m.env"), filepath.Join(root, "sub", "in.env")} {
@@ -291,24 +292,30 @@ func TestScan_namesSkippedLinks(t *testing.T) {
 	}
 	link(filepath.Join(root, "sub", "in.env"), "file-in")
 	link("sub", "dir-in")
-	found, err := filescan.Scan(root, scanner.New())
-	if err != nil || len(found) == 0 {
-		t.Fatalf("links inside the root: %v %v", found, err)
+	bin := filepath.Join(outside, "python")
+	if err := os.WriteFile(bin, []byte("\x7fELF\x00\x00"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link(bin, "binary-out")
+	link(os.DevNull, "device-out")
+	var named []string
+	note := func(path string) { named = append(named, path) }
+	found, err := filescan.Scan(root, scanner.New(), note)
+	if err != nil || len(found) == 0 || len(named) != 0 {
+		t.Fatalf("silent links: %v %v %v", found, named, err)
 	}
 	link(filepath.Join(outside, "o.env"), "file-out")
 	link(outside, "dir-out")
 	link(filepath.Join("node_modules", "m.env"), "skipped-file")
 	link("node_modules", "skipped-dir")
 	link("gone", "broken")
-	_, err = filescan.Scan(root, scanner.New())
-	for _, name := range []string{"file-out", "dir-out", "skipped-file", "skipped-dir", "broken"} {
-		if err == nil || !strings.Contains(err.Error(), filepath.Join(root, name)+":") {
-			t.Errorf("%s not named: %v", name, err)
-		}
+	_, err = filescan.Scan(root, scanner.New(), note)
+	want := []string{}
+	for _, name := range []string{"broken", "dir-out", "file-out", "skipped-dir", "skipped-file"} {
+		want = append(want, filepath.Join(root, name))
 	}
-	for _, name := range []string{"file-in", "dir-in"} {
-		if err != nil && strings.Contains(err.Error(), name) {
-			t.Errorf("%s named: %v", name, err)
-		}
+	slices.Sort(named)
+	if err != nil || !slices.Equal(named, want) {
+		t.Errorf("named %v, want %v (err %v)", named, want, err)
 	}
 }

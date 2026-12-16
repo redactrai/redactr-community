@@ -516,9 +516,12 @@ func runScan(args []string) {
 	}
 	// report-only (default)
 	var all []filescan.Finding
-	failed := false
+	failed, links := false, 0
 	for _, p := range paths {
-		found, err := filescan.Scan(p, sc)
+		found, err := filescan.Scan(p, sc, func(path string) {
+			fmt.Fprintf(os.Stderr, "warning: %s: symlink not followed: not inspected\n", path)
+			links++
+		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "scan error:", err)
 			failed = true
@@ -536,6 +539,10 @@ func runScan(args []string) {
 	}
 	if failed || len(all) > 0 {
 		os.Exit(1)
+	}
+	if links > 0 {
+		fmt.Printf("no secrets found; %d symlink(s) not read.\n", links)
+		return
 	}
 	fmt.Println("no secrets found.")
 }

@@ -25,7 +25,7 @@ func TestScan_findsSecretsInDotEnv(t *testing.T) {
 	}
 
 	sc := scanner.New()
-	findings, err := filescan.Scan(tmp, sc)
+	findings, err := filescan.Scan(tmp, sc, func(string) {})
 	if err != nil {
 		t.Fatalf("Scan returned error: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestScan_FindsEnvSecrets(t *testing.T) {
 	}
 
 	sc := scanner.New()
-	findings, err := filescan.Scan(tmp, sc)
+	findings, err := filescan.Scan(tmp, sc, func(string) {})
 	if err != nil {
 		t.Fatalf("Scan returned error: %v", err)
 	}
