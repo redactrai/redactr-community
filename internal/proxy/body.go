@@ -384,7 +384,8 @@ func (r *redactor) request(n *node, top bool) {
 		case "instructions", "prompt", "suffix", "input", "messages", "contents", "content",
 			"prediction", "systemInstruction", "system_instruction":
 			r.content(kid)
-		case "request", "batch", "input_config", "inputConfig": // Gemini wrappers
+		case "request", "batch", "input_config", "inputConfig", // Gemini wrappers
+			"generateContentRequest", "generate_content_request": // countTokens
 			r.request(kid, false)
 		case "requests": // batches
 			if kid.object { // Gemini nests requests.requests

@@ -33,6 +33,8 @@ func TestHandleBody_ProviderReferencesUnchanged(t *testing.T) {
 func TestHandleBody_MoreContentFields(t *testing.T) {
 	for name, body := range map[string]string{
 		"prediction":   `{"prediction":{"type":"content","content":"@@"}}`,
+		"count tokens": `{"generateContentRequest":{"model":"m","contents":[{"parts":[{"text":"@@"}]}],"systemInstruction":{"parts":[{"text":"@@"}]}}}`,
+		"count snake":  `{"generate_content_request":{"contents":[{"parts":[{"text":"@@"}]}]}}`,
 		"suffix":       `{"prompt":"a","suffix":"@@"}`,
 		"embed":        `{"model":"m","content":{"parts":[{"text":"@@"}]}}`,
 		"batch embed":  `{"requests":[{"model":"m","content":{"parts":[{"text":"@@"}]}}]}`,
