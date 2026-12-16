@@ -166,6 +166,9 @@ const (
 
 var urlAlphabet = strings.NewReplacer("-", "+", "_", "/")
 
+// isEncoded reports whether s is in the standard or the URL base64 alphabet.
+func isEncoded(s string) bool { return isBase64(s) || isBase64(urlAlphabet.Replace(s)) }
+
 // payload redacts a value that its neighbours mark as inline binary. The mark
 // is only trusted when the value is encoded like one.
 func (r *redactor) payload(n *node) {
@@ -175,8 +178,7 @@ func (r *redactor) payload(n *node) {
 	}
 	s := *n.str
 	if len(s) >= minPayload && isBase64(s) || len(s) >= minURLPayload && isBase64(urlAlphabet.Replace(s)) {
-		r.credentials(n)
-		return
+		return // no rule: a chance match would break the media
 	}
 	r.str(n, "")
 }
@@ -325,11 +327,13 @@ func (r *redactor) content(n *node) {
 			}
 		case structural[key]:
 		case opaqueMembers[key]:
-			// An encoded blob has no white space; text that does is not one.
-			if kid.str != nil && strings.ContainsAny(*kid.str, " \t\r\n") {
-				r.str(kid, "")
-			} else if kid.str == nil {
+			switch {
+			case kid.str == nil:
 				r.content(kid)
+			case isEncoded(*kid.str):
+				r.credentials(kid)
+			default:
+				r.str(kid, "")
 			}
 		case key == "data" && binary, key == "result" && n.text("type") == "image_generation_call":
 			r.payload(kid)

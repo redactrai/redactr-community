@@ -53,11 +53,16 @@ func (s *RegexScanner) SpansKeyed(key, value string) []Span {
 
 var credentialKeyRe = regexp.MustCompile(`(?:password|passwd|pwd|passphrase|passcode|_pass|secret|token|api_?key|access_?key|private_?key|credential)$`)
 
+var sessionKeyRe = regexp.MustCompile(`(?i)` + sessionName + `$`)
+
 // credentialKey returns the label for a value whose whole name says that it is a
 // credential, or "" if it does not.
 func credentialKey(key, value string) string {
 	name := strings.ToLower(camelRe.ReplaceAllString(key, "${1}_${2}"))
-	name = strings.ReplaceAll(name, "-", "_")
+	name = strings.NewReplacer("-", "_", ".", "_").Replace(name)
+	if sessionKeyRe.MatchString(name) && len(value) >= 4 && sessionValue(value) > 0 {
+		return "SESSION"
+	}
 	if !credentialKeyRe.MatchString(name) || len(value) < 4 || secretValue(value) == 0 || notSecret(key, value) {
 		return ""
 	}

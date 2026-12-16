@@ -8,7 +8,7 @@ import (
 
 var (
 	// A variable: ${NAME}, a Make $(NAME) or a CI ${{ expression }}.
-	referenceRe = regexp.MustCompile(`\$\{\{\s*[\w.\-]+\s*\}\}|\$\{\w+\}|\$\([A-Z_][A-Z0-9_]*\)|\$[A-Za-z_]\w*`)
+	referenceRe = regexp.MustCompile(`\$\{\{\s*[\w.\-]+\s*\}\}|\$\{\w+\}|\$\([A-Z_][A-Z0-9_]*\)|\$[A-Z_][A-Z0-9_]*\b`)
 	// What may stand between references: separators, or a path after one.
 	betweenRefsRe = regexp.MustCompile(`^(?:[:@,;.)}\-]*|(?:/[\w.\-]*)+[,;)}]*)$`)
 	// ${NAME:-default} and its sisters. The default is a literal in the file.
@@ -90,6 +90,25 @@ func urlPassword(v string) int {
 		return 0
 	}
 	return len(v)
+}
+
+var codePathRe = regexp.MustCompile(`^[a-z_]+\d*(?:\.[A-Za-z_]+\d*)+$`)
+
+// sessionValue accepts what a session or cookie can be: it has a digit, and it
+// is no reference, call or dotted name in code.
+func sessionValue(v string) int {
+	if secretValue(v) == 0 || hasDigit(v) == 0 || strings.ContainsAny(v, "()") || codePathRe.MatchString(v) {
+		return 0
+	}
+	return len(v)
+}
+
+// spokenSessionValue also wants a letter, so that "session 2024-01-01" stays.
+func spokenSessionValue(v string) int {
+	if strings.IndexFunc(v, unicode.IsLetter) < 0 {
+		return 0
+	}
+	return sessionValue(v)
 }
 
 // spokenPassword accepts "password is X" only when X does not look like a word.

@@ -75,6 +75,9 @@ const (
 	keyDataLine = `(?:\r?\n[ \t]*)+(?:[A-Za-z0-9+/=]{32,}|[A-Za-z0-9+/=]+(?:[ \t]*\r?$|["'` + "`" + `]))|(?:(?:\\r)?\\n)+[A-Za-z0-9+/=]+`
 )
 
+// Names whose value lets its holder in as a logged-in user.
+const sessionName = `(?:sess(?:ion)?(?:[_-]?id)?|sessid|(?:\b|_)sid|cookie|[cx]srf(?:[_-]?(?:id|token))?)`
+
 // DefaultPatterns returns the ~30 built-in regex pattern definitions.
 func DefaultPatterns() []PatternDef {
 	return []PatternDef{
@@ -113,6 +116,9 @@ func DefaultPatterns() []PatternDef {
 		// CLIENT_SECRET, *_TOKEN). Redacts the whole KEY=value so the AI never
 		// sees the value when a tool reads your .env/credentials files.
 		{Name: "ENV-SECRET", Pattern: `(?i)\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{6,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
+		{Name: "SESSION", Pattern: `(?i)` + sessionName + `["']?\s*[=:]\s*["']?(?P<v>[^\s'",;&\[\]{}<>]{8,})`, Accept: sessionValue, Keyed: true},
+		// Without "=" or ":" only a long value with letters counts.
+		{Name: "SESSION", Pattern: `(?i)` + sessionName + `[ \t]+["']?(?P<v>[A-Za-z0-9+/=_\-]{12,})`, Accept: spokenSessionValue, Keyed: true},
 		{Name: "IP-ADDRESS", Pattern: `\b(?:\d{1,3}\.){3}\d{1,3}\b`},
 		// IPv6: full form only (8 groups) — shortened forms match random hex
 		{Name: "IPV6-ADDRESS", Pattern: `\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){7}\b`},

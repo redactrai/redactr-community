@@ -12,7 +12,7 @@ func TestReferencesDoNotHideLiterals(t *testing.T) {
 		"DB_PASSWORD=${VAR:-hunter2secret}", "password=${DB_PASSWORD-hunter2secret}",
 		"password: ${X:=hunter2secret}", "API_TOKEN=${X:-${Y:-hunter2secret}}",
 		"DB_PASSWORD=$(hunter2secret)", "password=${X}hunter2secret",
-		"DB_PASSWORD=${hunter2 secret}x",
+		"DB_PASSWORD=${hunter2 secret}x", "password=$ecretPa55hunter2", "password=$hunter2secret",
 	} {
 		if out, _, _ := s.Redact(in); strings.Contains(out, "hunter2") {
 			t.Errorf("leaked: %q -> %q", in, out)
@@ -33,7 +33,7 @@ func TestReferencesDoNotHideLiterals(t *testing.T) {
 // A session or cookie value is a credential, whatever its shape.
 func TestSessionValuesAreRedacted(t *testing.T) {
 	s := New()
-	for _, secret := range []string{"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "3f8b2c1d-9a7e-4d52-b6c0-e1f4a5987b2d"} {
+	for _, secret := range []string{"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "550e8400-e29b-41d4-a716-446655440000", "Ab12cd34Ef56"} {
 		for _, prefix := range []string{
 			"session=", "session: ", "session ", "session_id=", "sessionId: ", "SESSIONID=", `"session_id": "`,
 			"Cookie: id=", "cookie: trace=", "Set-Cookie: request=", "sid=", "connect.sid=", "PHPSESSID=",
@@ -68,6 +68,29 @@ func TestPathsAndWordsAreNotSecrets(t *testing.T) {
 	} {
 		if sp := s.SpansKeyed(key, value); len(sp) == 0 {
 			t.Errorf("SpansKeyed(%q, %q) leaked", key, value)
+		}
+	}
+}
+
+// A session key in tool data marks the whole value; code and names stay.
+func TestSessionNames(t *testing.T) {
+	s := New()
+	for _, key := range []string{"session", "session_id", "sessionId", "sid", "connect.sid", "cookie", "csrfToken", "PHPSESSID"} {
+		const value = "Ab12 cd34"
+		if sp := s.SpansKeyed(key, value); len(sp) != 1 || sp[0].End-sp[0].Start != len(value) {
+			t.Errorf("SpansKeyed(%q) = %v", key, sp)
+		}
+	}
+	if sp := s.SpansKeyed("session", "main"); len(sp) != 0 {
+		t.Errorf("a session name was redacted: %v", sp)
+	}
+	for _, in := range []string{
+		"session = requests.Session()", "session = boto3.session.Session()", "session = self.session",
+		"session_timeout=36000000", "the session expired yesterday", "inside=abc123def456",
+		"session 2024-01-01-0900", "session=$SESSION_ID", "session: ${SESSION_ID}",
+	} {
+		if out, _, _ := s.Redact(in); out != in {
+			t.Errorf("rewritten: %q -> %q", in, out)
 		}
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/redactrai/redactr-community/internal/certgen"
+	"github.com/redactrai/redactr-community/internal/config"
 	"github.com/redactrai/redactr-community/internal/proxy"
 	"github.com/redactrai/redactr-community/internal/scanner"
 )
@@ -28,11 +29,12 @@ func startProxy(t *testing.T) *url.URL {
 	// Redirect HOME so proxy's config/allowlist load from the temp dir, not the
 	// real $HOME. This avoids interference with user's ~/.redactr files.
 	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp) // os.UserHomeDir on Windows
 	// The test upstreams listen on 127.0.0.1: treat them as a provider.
-	if err := os.MkdirAll(tmp+"/.redactr", 0o700); err != nil {
+	if err := os.MkdirAll(config.Dir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(tmp+"/.redactr/allow.txt", []byte("127.0.0.1\n"), 0o600); err != nil {
+	if err := os.WriteFile(config.AllowPath(), []byte("127.0.0.1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
