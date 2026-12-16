@@ -103,8 +103,7 @@ func newProxy() (*proxy.Proxy, string, string) {
 		fmt.Fprintln(os.Stderr, "CA error:", err)
 		os.Exit(1)
 	}
-	find := scanner.New().Spans
-	p, err := proxy.New(ca, find, nil)
+	p, err := proxy.New(ca, scanner.New(), nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "proxy error:", err)
 		os.Exit(1)

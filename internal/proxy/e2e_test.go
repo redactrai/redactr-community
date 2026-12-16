@@ -33,9 +33,7 @@ func startProxy(t *testing.T) *url.URL {
 		t.Fatalf("LoadOrCreateCA: %v", err)
 	}
 
-	sc := scanner.New()
-	find := sc.Spans
-	p, err := proxy.New(ca, find, nil)
+	p, err := proxy.New(ca, scanner.New(), nil)
 	if err != nil {
 		t.Fatalf("proxy.New: %v", err)
 	}

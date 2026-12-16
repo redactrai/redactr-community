@@ -24,7 +24,6 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/redactrai/redactr-community/internal/certgen"
 	"github.com/redactrai/redactr-community/internal/config"
-	"github.com/redactrai/redactr-community/internal/scanner"
 )
 
 // Proxy is an HTTPS MITM proxy that intercepts requests, redacts user content, and forwards the sanitised request to the upstream host.
@@ -40,10 +39,10 @@ type Proxy struct {
 // bodyHandler finds secrets in request content and exposes a pure handleBody
 // method that can be tested independently of the HTTP/TLS stack.
 type bodyHandler struct {
-	find func(string) []scanner.Span
+	find Finder
 }
 
-func newBodyHandler(find func(string) []scanner.Span) *bodyHandler {
+func newBodyHandler(find Finder) *bodyHandler {
 	return &bodyHandler{find: find}
 }
 
@@ -124,12 +123,12 @@ func decode(body []byte, encoding string) ([]byte, error) {
 	return out, err
 }
 
-// New creates a Proxy that uses ca for MITM TLS and the supplied redact
-// function to sanitise request bodies.
+// New creates a Proxy that uses ca for MITM TLS and find to sanitise request
+// bodies.
 //
 // onRedact, if non-nil, is called after each request with the upstream host and
 // the number of redactions applied (may be 0 for clean requests).
-func New(ca *certgen.CA, find func(string) []scanner.Span, onRedact func(host string, n int)) (*Proxy, error) {
+func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy, error) {
 	gp := goproxy.NewProxyHttpServer()
 	gp.Verbose = false
 	// Silence goproxy's own logger. Otherwise transport warnings (e.g. a client

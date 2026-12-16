@@ -12,7 +12,7 @@ import (
 
 func redactBody(t *testing.T, body string) string {
 	t.Helper()
-	out, _, err := newBodyHandler(scannerFind(scanner.New())).handleBody([]byte(body))
+	out, _, err := newBodyHandler(scanner.New()).handleBody([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}

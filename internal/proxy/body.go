@@ -91,8 +91,18 @@ type edit struct {
 	repl       []byte
 }
 
+// Finder locates the parts of a string to redact.
+type Finder interface {
+	// Spans scans free text.
+	Spans(text string) []scanner.Span
+	// SpansKeyed scans a value that has a name.
+	SpansKeyed(key, value string) []scanner.Span
+	// CredentialSpans scans a value that the provider reads, such as a URL.
+	CredentialSpans(text string) []scanner.Span
+}
+
 type redactor struct {
-	find  func(string) []scanner.Span
+	find  Finder
 	edits []edit // in body order
 	count int
 }
@@ -132,23 +142,27 @@ func (r *redactor) str(n *node, key string) {
 	if isBase64DataURL(s) {
 		return
 	}
-	spans := r.find(s)
-	if len(spans) == 0 && key != "" {
-		prefix := key + "="
-		for _, sp := range r.find(prefix + s) {
-			// The entropy rule needs no key context, and the joined text misleads it.
-			if sp.Label == "HIGH-ENTROPY" || sp.End <= len(prefix) {
-				continue
-			}
-			sp.Start, sp.End = max(sp.Start-len(prefix), 0), sp.End-len(prefix)
-			spans = append(spans, sp)
-		}
+	if key == "" {
+		r.apply(n, r.find.Spans(s))
+		return
 	}
+	r.apply(n, r.find.SpansKeyed(key, s))
+}
+
+// credentials redacts only certain credentials, in a value that the provider
+// reads and that other rules would break.
+func (r *redactor) credentials(n *node) {
+	if !isBase64DataURL(*n.str) {
+		r.apply(n, r.find.CredentialSpans(*n.str))
+	}
+}
+
+func (r *redactor) apply(n *node, spans []scanner.Span) {
 	if len(spans) == 0 {
 		return
 	}
 	r.count += len(spans)
-	r.replace(n, scanner.Apply(s, spans))
+	r.replace(n, scanner.Apply(*n.str, spans))
 }
 
 // data redacts every string in free-form tool input and output.
@@ -189,12 +203,20 @@ var structural = map[string]bool{
 	"tool_use_id": true, "tool_call_id": true, "call_id": true, "file_id": true, "tool_id": true,
 	"caller": true, "server_name": true, "namespace": true, "encrypted_index": true,
 	"cache_control": true, "signature": true, "thoughtSignature": true, "thought_signature": true,
-	"encrypted_content": true, "reasoning_opaque": true, "media_type": true, "mime_type": true, "mimeType": true,
-	"content_type": true, "format": true, "detail": true,
-	"image_url": true, "url": true, "uri": true, "file_uri": true, "fileUri": true,
-	"tools": true, "input_schema": true, "output_schema": true, "parameters": true, "schema": true,
-	"container_id": true, "approval_request_id": true, "tool_name": true, "file_url": true,
+	"encrypted_content": true, "reasoning_opaque": true,
+	"container_id": true, "approval_request_id": true, "tool_name": true,
 }
+
+// Exempt members that are checked for the shape their name promises, so that the
+// name alone hides nothing.
+var (
+	urlMembers    = map[string]bool{"image_url": true, "url": true, "uri": true, "file_uri": true, "fileUri": true, "file_url": true}
+	schemaMembers = map[string]bool{"tools": true, "input_schema": true, "output_schema": true, "parameters": true, "schema": true}
+	tokenMembers  = map[string]bool{"format": true, "detail": true, "media_type": true, "mime_type": true, "mimeType": true, "content_type": true}
+)
+
+// isToken reports whether s can be a keyword such as "csv" or "image/png".
+func isToken(s string) bool { return len(s) <= 64 && !strings.ContainsAny(s, " \t\r\n") }
 
 // Values of "format" that mark an object's "data" as base64 audio.
 var audioFormats = map[string]bool{
@@ -223,6 +245,23 @@ func (r *redactor) content(n *node) {
 	binary := n.text("type") == "base64" || n.field("mimeType") != nil || n.field("mime_type") != nil || audioFormats[n.text("format")]
 	for i, kid := range n.kids {
 		switch key := n.keys[i]; {
+		case urlMembers[key]:
+			if kid.str != nil {
+				r.credentials(kid)
+			} else {
+				r.content(kid)
+			}
+		case schemaMembers[key]:
+			if kid.str != nil { // a schema is an object or a list
+				r.str(kid, "")
+			}
+		case tokenMembers[key]:
+			// An object here is a response format, which is a schema.
+			if kid.str != nil && isToken(*kid.str) {
+				r.credentials(kid)
+			} else if kid.str != nil {
+				r.str(kid, "")
+			}
 		case structural[key]:
 		case key == "data" && binary:
 		case key == "result" && n.text("type") == "image_generation_call": // base64

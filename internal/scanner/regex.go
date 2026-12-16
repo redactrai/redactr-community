@@ -15,6 +15,11 @@ type PatternDef struct {
 	Accept func(string) int
 	// Skip, if set, rejects a match by the text before the value (the key name).
 	Skip func(key, value string) bool
+	// Keyed marks a rule that needs a keyword before the value.
+	Keyed bool
+	// Credential marks a rule that is precise enough for provider fields such as
+	// URLs, where the other rules would rewrite ordinary values.
+	Credential bool
 }
 
 // A named group "v" in a pattern limits the finding to the secret value, so the
@@ -28,6 +33,8 @@ type compiledPattern struct {
 	group  int
 	accept func(string) int
 	skip   func(key, value string) bool
+
+	keyed, credential bool
 }
 
 // RegexScanner detects sensitive data using regex patterns and a heuristic Shannon-entropy
@@ -48,7 +55,7 @@ func New() *RegexScanner {
 		if group < 0 {
 			group = 0
 		}
-		compiled = append(compiled, compiledPattern{name: p.Name, re: re, group: group, accept: p.Accept, skip: p.Skip})
+		compiled = append(compiled, compiledPattern{name: p.Name, re: re, group: group, accept: p.Accept, skip: p.Skip, keyed: p.Keyed, credential: p.Credential})
 	}
 	return &RegexScanner{patterns: compiled}
 }
@@ -81,43 +88,43 @@ func DefaultPatterns() []PatternDef {
 		{Name: "PHONE", Pattern: `\b0\d{2,4}[\s.\-]\d{3,8}[\s.\-]?\d{0,6}\b`},
 		{Name: "PHONE", Pattern: `\b00\d{2,4}[\s.\-]\d{2,5}[\s\-.]?\d{3,5}[\s\-.]?\d{0,5}\b`},
 
-		{Name: "AWS-ACCESS-KEY", Pattern: `AKIA[0-9A-Z]{16}`},
-		{Name: "AWS-SECRET-KEY", Pattern: `(?i)aws_secret_access_key["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=]{40})`},
-		{Name: "GCP-API-KEY", Pattern: `AIza[0-9A-Za-z\-_]{35}`},
+		{Name: "AWS-ACCESS-KEY", Pattern: `AKIA[0-9A-Z]{16}`, Credential: true},
+		{Name: "AWS-SECRET-KEY", Pattern: `(?i)aws_secret_access_key["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=]{40})`, Keyed: true, Credential: true},
+		{Name: "GCP-API-KEY", Pattern: `AIza[0-9A-Za-z\-_]{35}`, Credential: true},
 		// Any key type, BEGIN to END.
-		{Name: "PRIVATE-KEY", Pattern: `(?s)` + keyHeader + `.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`},
+		{Name: "PRIVATE-KEY", Pattern: `(?s)` + keyHeader + `.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`, Credential: true},
 		// A truncated block (no END line): only PEM header lines and base64 lines
 		// belong to it, so code that merely quotes the header keeps its text.
-		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote},
-		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`},
-		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|rediss?|amqps?)://(?:[^\s"]*@)?[^\s"<>]+`},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^\s/:@"?#]+:(?P<v>[^\s"]+)@`, Accept: urlPassword},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^\s/:@"?#]{12,})@`},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`},
-		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue},
-		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:password|passwd|pwd|_pass\b)["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{4,})`, Accept: secretValue},
+		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote, Credential: true},
+		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`, Credential: true},
+		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|rediss?|amqps?)://(?:[^\s"]*@)?[^\s"<>]+`, Credential: true},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^\s/:@"?#]+:(?P<v>[^\s"]+)@`, Accept: urlPassword, Credential: true},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^\s/:@"?#]{12,})@`, Credential: true},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`, Credential: true},
+		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue, Keyed: true},
+		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:password|passwd|pwd|_pass\b)["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{4,})`, Accept: secretValue, Keyed: true},
 		// .env-style assignments where the KEY name signals a secret, including
 		// prefixes/suffixes (DATABASE_PASSWORD, STRIPE_API_KEY, *_ACCESS_KEY,
 		// CLIENT_SECRET, *_TOKEN). Redacts the whole KEY=value so the AI never
 		// sees the value when a tool reads your .env/credentials files.
-		{Name: "ENV-SECRET", Pattern: `(?i)\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{6,})`, Accept: secretValue, Skip: notSecret},
+		{Name: "ENV-SECRET", Pattern: `(?i)\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{6,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
 		{Name: "IP-ADDRESS", Pattern: `\b(?:\d{1,3}\.){3}\d{1,3}\b`},
 		// IPv6: full form only (8 groups) — shortened forms match random hex
 		{Name: "IPV6-ADDRESS", Pattern: `\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){7}\b`},
 		{Name: "IPV6-ADDRESS", Pattern: `\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){2,7}::[0-9a-fA-F:]*\b`},
 
 		// Passport: require keyword context to avoid matching format codes
-		{Name: "PASSPORT", Pattern: `(?i)(?:passport|travel\s+doc(?:ument)?)\s*(?:no|number|#|:)\s*[A-Z]{0,2}\d{6,9}\b`},
+		{Name: "PASSPORT", Pattern: `(?i)(?:passport|travel\s+doc(?:ument)?)\s*(?:no|number|#|:)\s*[A-Z]{0,2}\d{6,9}\b`, Keyed: true},
 
 		// Driver license: require keyword context — bare alpha+digit combos match currency amounts
-		{Name: "DRIVER-LICENSE", Pattern: `(?i)(?:driver'?s?\s*(?:license|licence|lic)|DL|DMV)\s*(?:no|number|#|:)\s*[A-Z0-9][\-.]?[A-Z0-9]{5,12}\b`},
+		{Name: "DRIVER-LICENSE", Pattern: `(?i)(?:driver'?s?\s*(?:license|licence|lic)|DL|DMV)\s*(?:no|number|#|:)\s*[A-Z0-9][\-.]?[A-Z0-9]{5,12}\b`, Keyed: true},
 
 		// IBAN: compact form, then the printed form in groups of four (checksum required).
 		{Name: "IBAN", Pattern: `\b[A-Z]{2}\d{2}[A-Z0-9]{4}\d{7}[A-Z0-9]{0,16}\b`},
 		{Name: "IBAN", Pattern: `\b[A-Z]{2}\d{2}(?: [A-Z0-9]{4}){2,7}(?: [A-Z0-9]{1,4})?`, Accept: groupedIBAN},
 
 		// Dutch citizen service number: keyword context plus the 11-test.
-		{Name: "BSN", Pattern: `(?i)\b(?:bsn|burgerservicenummer|sofi-?nummer)\b(?:\s+(?:is|number|nummer|nr\.?))?["']?\s*[:=#]?\s*["']?(?P<v>\d{4}[. ]?\d{2}[. ]?\d{3})\b`, Accept: validBSN},
+		{Name: "BSN", Pattern: `(?i)\b(?:bsn|burgerservicenummer|sofi-?nummer)\b(?:\s+(?:is|number|nummer|nr\.?))?["']?\s*[:=#]?\s*["']?(?P<v>\d{4}[. ]?\d{2}[. ]?\d{3})\b`, Accept: validBSN, Keyed: true},
 
 		// MAC address (colon, dash, or space separated)
 		{Name: "MAC-ADDRESS", Pattern: `\b[0-9a-fA-F]{2}[:\-\s][0-9a-fA-F]{2}[:\-\s][0-9a-fA-F]{2}[:\-\s][0-9a-fA-F]{2}[:\-\s][0-9a-fA-F]{2}[:\-\s][0-9a-fA-F]{2}\b`},
@@ -129,29 +136,29 @@ func DefaultPatterns() []PatternDef {
 		{Name: "CREDIT-CARD", Pattern: `\b(?:4\d{12}(?:\d{3})?|5[1-5]\d{14}|3[47]\d{13}|6(?:011|5\d{2})\d{12})\b`},
 
 		// Password: require non-common-word value after keyword
-		{Name: "PASSWORD", Pattern: `(?i)\b(?:password|passwd|pwd|passcode|wachtwoord)\s+(?:is|was)\s+["']?(?P<v>[^\s,;"']{4,40})`, Accept: spokenPassword},
+		{Name: "PASSWORD", Pattern: `(?i)\b(?:password|passwd|pwd|passcode|wachtwoord)\s+(?:is|was)\s+["']?(?P<v>[^\s,;"']{4,40})`, Accept: spokenPassword, Keyed: true},
 
 		// Credit card expiration dates
 		{Name: "CC-EXPIRY", Pattern: `\b(?:0[1-9]|1[0-2])\/(?:2[0-9]|3[0-9])\b`},
 
 		// US bank routing / account numbers with keyword context
-		{Name: "BANK-ACCOUNT", Pattern: `(?i)(?:account|acct|routing)\s*(?:no|number|num|#|:)\s*[A-Z]{0,4}\d{6,18}\b`},
+		{Name: "BANK-ACCOUNT", Pattern: `(?i)(?:account|acct|routing)\s*(?:no|number|num|#|:)\s*[A-Z]{0,4}\d{6,18}\b`, Keyed: true},
 
 		// Insurance/health plan numbers with keyword context
-		{Name: "INSURANCE-ID", Pattern: `(?i)(?:insurance|policy|health\s*plan|member)\s*(?:no|number|id|#|:)\s*[A-Z]{0,3}\d{6,12}\b`},
+		{Name: "INSURANCE-ID", Pattern: `(?i)(?:insurance|policy|health\s*plan|member)\s*(?:no|number|id|#|:)\s*[A-Z]{0,3}\d{6,12}\b`, Keyed: true},
 
 		// Student/registration IDs with keyword context — require at least one digit in the value
-		{Name: "REGISTRATION-ID", Pattern: `(?i)\b(?:student|registration|reg|enrollment)\s*(?:no|number|id|#|:)\s*[:#]?\s*(?P<v>[A-Z0-9\-]{5,15})\b`, Accept: hasDigit},
+		{Name: "REGISTRATION-ID", Pattern: `(?i)\b(?:student|registration|reg|enrollment)\s*(?:no|number|id|#|:)\s*[:#]?\s*(?P<v>[A-Z0-9\-]{5,15})\b`, Accept: hasDigit, Keyed: true},
 	}
 }
 
-// Scan detects all sensitive findings in text and returns a ScanResult.
-// It runs all regex patterns first, then appends entropy findings that do not
-// overlap any regex finding (byte ranges [Start,End) intersect).
-func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
+// match runs the selected regex rules over text.
+func (s *RegexScanner) match(text string, use func(compiledPattern) bool) []Finding {
 	var findings []Finding
-
 	for _, p := range s.patterns {
+		if !use(p) {
+			continue
+		}
 		for _, idx := range p.re.FindAllStringSubmatchIndex(text, -1) {
 			m := [2]int{idx[2*p.group], idx[2*p.group+1]}
 			if m[0] < 0 {
@@ -176,6 +183,14 @@ func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
 			})
 		}
 	}
+	return findings
+}
+
+// Scan detects all sensitive findings in text and returns a ScanResult.
+// It runs all regex patterns first, then appends entropy findings that do not
+// overlap any regex finding (byte ranges [Start,End) intersect).
+func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
+	findings := s.match(text, func(compiledPattern) bool { return true })
 
 	// Append entropy findings that do not overlap any regex finding. Entropy
 	// tokens never overlap each other, so only the regex findings count.

@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -15,34 +16,85 @@ type Span struct {
 func (s Span) Placeholder() string { return "[REDACTED-" + s.Label + "]" }
 
 // Spans returns the regions of text to redact, sorted and non-overlapping.
-// Overlapping findings merge into their union, so no part of a match survives.
-// The label of the widest finding wins.
 func (s *RegexScanner) Spans(text string) []Span {
 	res, err := s.Scan(text)
 	if err != nil {
 		return nil
 	}
-	f := res.Findings
-	sort.SliceStable(f, func(i, j int) bool {
-		if f[i].Start != f[j].Start {
-			return f[i].Start < f[j].Start
+	return merge(toSpans(res.Findings))
+}
+
+// CredentialSpans is Spans with only the credential rules. It is for values that
+// the provider reads, such as URLs.
+func (s *RegexScanner) CredentialSpans(text string) []Span {
+	return merge(toSpans(s.match(text, func(p compiledPattern) bool { return p.credential })))
+}
+
+// SpansKeyed is Spans for a value that has a name, such as a member of tool
+// input. The name gives the keyword rules their context, and a name of a
+// credential marks the whole value.
+func (s *RegexScanner) SpansKeyed(key, value string) []Span {
+	spans := s.Spans(value)
+	prefix := key + "="
+	joined := prefix + value
+	for _, f := range s.match(joined, func(p compiledPattern) bool { return p.keyed }) {
+		if f.End > len(prefix) {
+			spans = append(spans, Span{Start: max(f.Start-len(prefix), 0), End: f.End - len(prefix), Label: f.Label})
 		}
-		return f[i].End > f[j].End
+	}
+	if label := credentialKey(key, value); label != "" {
+		spans = append(spans, Span{Start: 0, End: len(value), Label: label})
+	}
+	return merge(spans)
+}
+
+var credentialKeyRe = regexp.MustCompile(`(?:password|passwd|pwd|passphrase|passcode|_pass|secret|token|api_?key|access_?key|private_?key|credential)$`)
+
+// credentialKey returns the label for a value whose whole name says that it is a
+// credential, or "" if it does not.
+func credentialKey(key, value string) string {
+	name := strings.ToLower(camelRe.ReplaceAllString(key, "${1}_${2}"))
+	name = strings.ReplaceAll(name, "-", "_")
+	if !credentialKeyRe.MatchString(name) || len(value) < 4 || secretValue(value) == 0 || notSecret(key, value) {
+		return ""
+	}
+	if strings.HasSuffix(name, "password") || strings.HasSuffix(name, "passwd") || strings.HasSuffix(name, "pwd") {
+		return "PASSWORD"
+	}
+	return "ENV-SECRET"
+}
+
+func toSpans(findings []Finding) []Span {
+	out := make([]Span, len(findings))
+	for i, f := range findings {
+		out[i] = Span{Start: f.Start, End: f.End, Label: f.Label}
+	}
+	return out
+}
+
+// merge sorts spans and joins overlapping ones into their union, so no part of a
+// match survives. The label of the widest span wins.
+func merge(spans []Span) []Span {
+	sort.SliceStable(spans, func(i, j int) bool {
+		if spans[i].Start != spans[j].Start {
+			return spans[i].Start < spans[j].Start
+		}
+		return spans[i].End > spans[j].End
 	})
 	var out []Span
 	widest := 0
-	for _, fd := range f {
-		if n := len(out); n > 0 && fd.Start < out[n-1].End {
-			if fd.End > out[n-1].End {
-				out[n-1].End = fd.End
+	for _, sp := range spans {
+		if n := len(out); n > 0 && sp.Start < out[n-1].End {
+			if sp.End > out[n-1].End {
+				out[n-1].End = sp.End
 			}
-			if w := fd.End - fd.Start; w > widest {
-				widest, out[n-1].Label = w, fd.Label
+			if w := sp.End - sp.Start; w > widest {
+				widest, out[n-1].Label = w, sp.Label
 			}
 			continue
 		}
-		out = append(out, Span{Start: fd.Start, End: fd.End, Label: fd.Label})
-		widest = fd.End - fd.Start
+		out = append(out, sp)
+		widest = sp.End - sp.Start
 	}
 	return out
 }

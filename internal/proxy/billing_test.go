@@ -23,7 +23,7 @@ func TestHandleBody_PreservesBillingBlock(t *testing.T) {
 	body := []byte(`{"model":"claude-haiku-4-5-20251001","messages":[{"role":"user","content":[{"type":"text","text":"can you see my email rguha@something.com"}]}],"system":[` +
 		billing + `,{"type":"text","text":"You are Claude Code."}],"tools":[]}`)
 
-	h := newBodyHandler(scannerFind(scanner.New()))
+	h := newBodyHandler(scanner.New())
 	out, n, err := h.handleBody(body)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +62,7 @@ func TestHandleBody_BillingPrefixElsewhereIsRedacted(t *testing.T) {
 		"appended after pair": `{"system":` + marker + ` ` + email + `"}`,
 		"appended new line":   `{"system":[{"type":"text","text":` + marker + `\n` + email + `"}]}`,
 	}
-	h := newBodyHandler(scannerFind(scanner.New()))
+	h := newBodyHandler(scanner.New())
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
 			out, _, err := h.handleBody([]byte(body))
@@ -85,7 +85,7 @@ func TestHandleBody_BillingMarkerInSystemUnchanged(t *testing.T) {
 		}
 		return nil
 	}
-	h := newBodyHandler(find)
+	h := newBodyHandler(findFunc(find))
 	for _, body := range []string{
 		`{"system":` + marker + `}`,
 		`{"system":[{"type":"text","text":` + marker + `}]}`,
