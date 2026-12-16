@@ -23,6 +23,7 @@ type node struct {
 	start, end int // byte range of the value in the body
 	str        *string
 	keys       []string // object member names, parallel to kids
+	name       string   // the member name of this value, if it has one
 	kids       []*node
 	object     bool
 }
@@ -72,18 +73,20 @@ func parse(dec *json.Decoder, body []byte, depth int) (*node, error) {
 	case json.Delim:
 		n.object = v == '{'
 		for dec.More() {
+			name := ""
 			if n.object {
 				k, err := dec.Token()
 				if err != nil {
 					return nil, inside(err)
 				}
-				key, _ := k.(string)
-				n.keys = append(n.keys, key)
+				name, _ = k.(string)
+				n.keys = append(n.keys, name)
 			}
 			kid, err := parse(dec, body, depth+1)
 			if err != nil {
 				return nil, inside(err)
 			}
+			kid.name = name
 			n.kids = append(n.kids, kid)
 		}
 		if _, err := dec.Token(); err != nil { // closing delimiter
@@ -176,11 +179,27 @@ func (r *redactor) payload(n *node) {
 		r.content(n)
 		return
 	}
-	s := *n.str
-	if len(s) >= minPayload && isBase64(s) || len(s) >= minURLPayload && isBase64(urlAlphabet.Replace(s)) {
+	if isPayload(*n.str) {
 		return // no rule: a chance match would break the media
 	}
 	r.str(n, "")
+}
+
+// isPayload reports whether s is long enough and encoded like media.
+func isPayload(s string) bool {
+	return len(s) >= minPayload && isBase64(s) || len(s) >= minURLPayload && isBase64(urlAlphabet.Replace(s))
+}
+
+// isMedia reports whether the neighbours of member key mark it as inline binary:
+// "data" beside a base64 or media type, or "bytes" in a "source" (Bedrock).
+func isMedia(obj *node, key string) bool {
+	switch key {
+	case "data":
+		return obj.text("type") == "base64" || obj.field("mimeType") != nil || obj.field("mime_type") != nil || audioFormats[obj.text("format")]
+	case "bytes":
+		return obj.name == "source"
+	}
+	return false
 }
 
 // str redacts one string value. key, when set, is its member name in tool data:
@@ -231,6 +250,9 @@ func (r *redactor) data(n *node, key string, typedParts bool) {
 	for i, kid := range n.kids {
 		if n.object {
 			key = n.keys[i]
+			if kid.str != nil && isMedia(n, key) && isPayload(*kid.str) {
+				continue
+			}
 		}
 		r.data(kid, key, typedParts)
 	}
@@ -305,7 +327,6 @@ func (r *redactor) content(n *node) {
 		strings.HasPrefix(t, "reasoning."): // reasoning_details entries
 		return
 	}
-	binary := n.text("type") == "base64" || n.field("mimeType") != nil || n.field("mime_type") != nil || audioFormats[n.text("format")]
 	for i, kid := range n.kids {
 		switch key := n.keys[i]; {
 		case urlMembers[key]:
@@ -335,7 +356,7 @@ func (r *redactor) content(n *node) {
 			default:
 				r.str(kid, "")
 			}
-		case key == "data" && binary, key == "result" && n.text("type") == "image_generation_call":
+		case isMedia(n, key), key == "result" && n.text("type") == "image_generation_call":
 			r.payload(kid)
 		case (key == "variables" || key == "attributes" || key == "output") && kid.object:
 			r.data(kid, "", true)

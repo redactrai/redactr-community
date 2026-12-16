@@ -53,7 +53,20 @@ func (h *bodyHandler) handleBody(body []byte) ([]byte, int, error) {
 		return body, 0, nil
 	}
 	r := &redactor{find: h.find}
-	out, err := r.rewrite(body, func(n *node) { r.request(n, true) })
+	scalar := false
+	out, err := r.rewrite(body, func(n *node) {
+		switch {
+		case n.object:
+			r.request(n, true)
+		case n.str != nil || body[n.start] == '[':
+			r.content(n) // no known shape: inspect all of it
+		default:
+			scalar = true
+		}
+	})
+	if err == nil && scalar {
+		err = errors.New("JSON body is a number, boolean or null: not inspected")
+	}
 	if err != nil {
 		return body, 0, err
 	}
