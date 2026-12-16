@@ -3,6 +3,8 @@ package proxy
 import (
 	"strings"
 	"testing"
+
+	"github.com/redactrai/redactr-community/internal/scanner"
 )
 
 // Base64 media in tool input and output stays; anything else there is scanned.
@@ -46,17 +48,18 @@ func TestTable_ToolPayloads(t *testing.T) {
 	}
 }
 
-// Every JSON root is inspected, or reported as not inspected.
+// Every JSON root is inspected.
 func TestTable_JSONRoots(t *testing.T) {
 	const key = "AKIAIOSFODNN7EXAMPLE"
 	for _, body := range []string{
-		`["` + key + `"]`, `"` + key + `"`, `[{"role":"user","content":"` + key + `"}]`,
+		`["` + key + `"]`, `"` + key + `"`, `4111111111111111`, `[{"name":"` + key + `"}]`, "{\"prompt\":\"" + key + "\"}\n42", `[{"role":"user","content":"` + key + `"}]`,
 	} {
-		if out := redactBody(t, body); strings.Contains(out, key) {
+		out, _, err := newBodyHandler(scanner.New()).handleBody([]byte(body))
+		if err != nil || strings.Contains(string(out), key) || strings.Contains(string(out), "4111111111111111") {
 			t.Errorf("leaked: %s", out)
 		}
 	}
-	for _, body := range []string{`["hello"]`, `[]`, `"hello"`, `[1,2]`} {
+	for _, body := range []string{`["hello"]`, `[]`, `"hello"`, `[1,2]`, `true`, `null`} {
 		if out := redactBody(t, body); out != body {
 			t.Errorf("rewritten: %s -> %s", body, out)
 		}
@@ -65,10 +68,5 @@ func TestTable_JSONRoots(t *testing.T) {
 	out, _, err := h.handleBody([]byte("{\"prompt\":\"hi\"}\n[\"SECRET\"]"))
 	if err != nil || strings.Contains(string(out), `["SECRET"]`) {
 		t.Errorf("JSON Lines array: %s %v", out, err)
-	}
-	for _, body := range []string{`4111111111111111`, `true`, `null`, "{\"prompt\":\"hi\"}\n42"} {
-		if _, _, err := h.handleBody([]byte(body)); err == nil {
-			t.Errorf("%q was called clean", body)
-		}
 	}
 }
