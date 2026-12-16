@@ -30,7 +30,7 @@ func TestRedactTree_neverTouchesGitOrSymlinks(t *testing.T) {
 		t.Skip("symlinks unavailable")
 	}
 
-	total, err := filescan.RedactTree(tmp, scanner.New(), func(string, int) {})
+	total, err := filescan.RedactTree(tmp, scanner.New(), func(string, int) {}, func(string, int) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestScanAndRedact_symlinkRoot(t *testing.T) {
 		if err := os.WriteFile(env, []byte(secret), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {})
+		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {}, func(string, int) {})
 		if b, _ := os.ReadFile(env); err != nil || n != 1 || strings.Contains(string(b), "sup3rs3cretval123") {
 			t.Errorf("redact %s: n=%d err=%v %q", root, n, err, b)
 		}
@@ -93,7 +93,7 @@ func TestRedactTree_keepsLockFiles(t *testing.T) {
 	}
 	roots := []string{tmp, filepath.Join(tmp, "go.sum")} // a named lock file too
 	for _, root := range roots {
-		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {})
+		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {}, func(string, int) {})
 		if err != nil || n != 0 {
 			t.Errorf("redact %s: n=%d err=%v", root, n, err)
 		}
@@ -124,5 +124,38 @@ func TestScan_lineNumbersAndManyFindings(t *testing.T) {
 	}
 	if len(perLine) != lines || perLine[1] == 0 || perLine[lines] != perLine[1] {
 		t.Errorf("wrong line numbers: %d lines, first %d, last %d", len(perLine), perLine[1], perLine[lines])
+	}
+}
+
+// A lock file that holds a secret is reported, also when it is the root.
+func TestRedactTree_reportsSkippedLockFiles(t *testing.T) {
+	const secret = "DB_PASSWORD=sup3rs3cretval123\n"
+	tmp := t.TempDir()
+	locks := []string{"go.sum", "poetry.lock", "composer.lock", "Gemfile.lock"}
+	for _, name := range locks {
+		if err := os.WriteFile(filepath.Join(tmp, name), []byte(secret), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A checksum alone is no reason to report.
+	sum := "example.com/m v1.0.0 h1:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\n"
+	if err := os.WriteFile(filepath.Join(tmp, "yarn.lock"), []byte(sum), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for root, want := range map[string]int{tmp: len(locks), filepath.Join(tmp, "go.sum"): 1} {
+		var skipped []string
+		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {}, func(path string, found int) {
+			if found > 0 {
+				skipped = append(skipped, filepath.Base(path))
+			}
+		})
+		if err != nil || n != 0 || len(skipped) != want {
+			t.Errorf("redact %s: n=%d err=%v skipped=%v, want %d", root, n, err, skipped, want)
+		}
+	}
+	for _, name := range locks {
+		if b, _ := os.ReadFile(filepath.Join(tmp, name)); string(b) != secret {
+			t.Errorf("%s was rewritten: %q", name, b)
+		}
 	}
 }

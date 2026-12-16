@@ -444,6 +444,8 @@ func runScan(args []string) {
 		for _, p := range paths {
 			n, err := filescan.RedactTree(p, sc, func(path string, n int) {
 				fmt.Printf("redacted %d in %s\n", n, path)
+			}, func(path string, n int) {
+				fmt.Fprintf(os.Stderr, "NOT redacted: lock file %s holds %d finding(s). Check it with: redactr scan %s\n", path, n, path)
 			})
 			total += n
 			if err != nil {

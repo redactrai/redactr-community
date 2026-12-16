@@ -56,7 +56,8 @@ func lineBreaks(s string) []int {
 // isLockFile reports generated files whose checksums a rewrite would break.
 func isLockFile(path string) bool {
 	switch filepath.Base(path) {
-	case "go.sum", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock":
+	case "go.sum", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock",
+		"poetry.lock", "composer.lock", "Gemfile.lock":
 		return true
 	}
 	return false
@@ -64,8 +65,8 @@ func isLockFile(path string) bool {
 
 // walk calls fn for every text file under root that is safe to read and rewrite.
 // It skips VCS and dependency folders, symlinks, big files and binary files.
-// The root itself may be a link: the user named it.
-func walk(root string, fn func(path string, b []byte)) error {
+// The root itself may be a link: the user named it. An error from fn stops the walk.
+func walk(root string, fn func(path string, b []byte, mode fs.FileMode) error) error {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		real = root // WalkDir deals with a root it cannot read
@@ -94,48 +95,61 @@ func walk(root string, fn func(path string, b []byte)) error {
 		if rel, err := filepath.Rel(real, path); err == nil {
 			path = filepath.Join(root, rel) // report under the name given
 		}
-		fn(path, b)
-		return nil
+		return fn(path, b, info.Mode())
 	})
 }
 
 // Scan walks root (file or dir) and returns all findings. sc is the shared scanner.
 func Scan(root string, sc *scanner.RegexScanner) ([]Finding, error) {
 	var out []Finding
-	err := walk(root, func(path string, b []byte) {
+	err := walk(root, func(path string, b []byte, _ fs.FileMode) error {
 		text := string(b)
 		res, err := sc.Scan(text)
 		if err != nil {
-			return
+			return err
 		}
 		breaks := lineBreaks(text)
 		for _, f := range res.Findings {
 			out = append(out, Finding{Path: path, Line: sort.SearchInts(breaks, f.Start) + 1, Label: f.Label})
 		}
+		return nil
 	})
 	return out, err
 }
 
 // RedactTree rewrites every file under root that holds a secret. It returns the
-// number of redactions and calls report for each changed file.
-func RedactTree(root string, sc *scanner.RegexScanner, report func(path string, n int)) (int, error) {
+// number of redactions and calls report for each changed file. Lock files stay
+// unchanged; skipped is called for each one that holds a secret. The first
+// error stops the walk.
+func RedactTree(root string, sc *scanner.RegexScanner, report, skipped func(path string, n int)) (int, error) {
 	total := 0
-	var failed error
-	err := walk(root, func(path string, _ []byte) {
-		n, err := RedactFile(path, sc)
-		if err != nil {
-			failed = err
-			return
+	err := walk(root, func(path string, b []byte, mode fs.FileMode) error {
+		if isLockFile(path) {
+			if n := countSecrets(sc, string(b)); n > 0 {
+				skipped(path, n)
+			}
+			return nil
 		}
-		if n > 0 {
+		n, err := redactBytes(path, b, mode, sc)
+		if err == nil && n > 0 {
 			total += n
 			report(path, n)
 		}
+		return err
 	})
-	if err == nil {
-		err = failed
-	}
 	return total, err
+}
+
+// countSecrets counts the findings in a lock file. It leaves out entropy
+// findings: every checksum is one.
+func countSecrets(sc *scanner.RegexScanner, text string) int {
+	n := 0
+	for _, sp := range sc.Spans(text) {
+		if sp.Label != "HIGH-ENTROPY" {
+			n++
+		}
+	}
+	return n
 }
 
 // RedactFile rewrites path in place with secrets redacted. Returns count redacted.
@@ -144,21 +158,22 @@ func RedactFile(path string, sc *scanner.RegexScanner) (int, error) {
 	if isLockFile(path) {
 		return 0, nil
 	}
-	b, err := os.ReadFile(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		return 0, err
 	}
-	if looksBinary(b) {
-		return 0, nil
+	b, err := os.ReadFile(path)
+	if err != nil || looksBinary(b) {
+		return 0, err
 	}
+	return redactBytes(path, b, info.Mode(), sc)
+}
+
+// redactBytes writes the redacted form of b to path, if it holds a secret.
+func redactBytes(path string, b []byte, mode fs.FileMode, sc *scanner.RegexScanner) (int, error) {
 	red, n, err := sc.Redact(string(b))
 	if err != nil || n == 0 {
 		return 0, err
-	}
-	info, _ := os.Stat(path)
-	mode := os.FileMode(0o644)
-	if info != nil {
-		mode = info.Mode()
 	}
 	return n, os.WriteFile(path, []byte(red), mode)
 }
