@@ -114,8 +114,9 @@ func DefaultPatterns() []PatternDef {
 		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote, Credential: true, Literal: "-----BEGIN"},
 		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`, Credential: true, Literal: "eyJ"},
 		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb|postgres(?:ql)?|mysql|rediss?|amqps?)(?:\+[a-z0-9_]+)?://(?:[^\s"]*@)?[^\s"<>]+`, Credential: true, Literal: "://"},
-		// The password in the user info of a URL of any scheme.
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)[a-z][a-z0-9+.\-]*://[^` + urlUserStop + `]*:(?P<v>` + urlPass + `)@`, Accept: urlPassword, Credential: true, Literal: "@"},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^` + urlUserStop + `]+:(?P<v>` + urlPass + `)@`, Accept: urlPassword, Credential: true, Literal: "@"},
+		// Any other scheme: no "/" in the password, so a path with "@" is not one.
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)[a-z][a-z0-9+.\-]*://[^` + urlUserStop + `]*:(?P<v>[^\s"/]+)@`, Accept: urlPassword, Credential: true, Literal: "@"},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^` + urlUserStop + `]{12,})@`, Credential: true, Literal: "@"},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`, Credential: true, Literal: "="},
 		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
@@ -125,7 +126,7 @@ func DefaultPatterns() []PatternDef {
 		// CLIENT_SECRET, *_TOKEN). Redacts the whole KEY=value so the AI never
 		// sees the value when a tool reads your .env/credentials files.
 		{Name: "ENV-SECRET", Pattern: `(?i)\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{6,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
-		{Name: "SESSION", Pattern: `(?i)` + sessionName + `["']?\s*[=:]\s*["']?(?P<v>[^\s'",;&\[\]{}<>]{8,})`, Accept: sessionValue, Keyed: true},
+		{Name: "SESSION", Pattern: `(?i)` + sessionName + `["']?[ \t]*[=:][ \t]*["']?(?P<v>[^\s'",;&\[\]{}<>]{8,})`, Accept: sessionValue, Keyed: true},
 		{Name: "IP-ADDRESS", Pattern: `\b(?:\d{1,3}\.){3}\d{1,3}\b`},
 		// IPv6: full form only (8 groups) — shortened forms match random hex
 		{Name: "IPV6-ADDRESS", Pattern: `\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){7}\b`},
@@ -166,7 +167,7 @@ func DefaultPatterns() []PatternDef {
 		{Name: "INSURANCE-ID", Pattern: `(?i)(?:insurance|policy|health\s*plan|member)\s*(?:no|number|id|#|:)\s*[A-Z]{0,3}\d{6,12}\b`, Keyed: true},
 
 		// Student/registration IDs with keyword context — require at least one digit in the value
-		{Name: "REGISTRATION-ID", Pattern: `(?i)\b(?:student|registration|reg|enrollment)\s*(?:no|number|id|#|:)\s*[:#]?\s*(?P<v>[A-Z0-9\-]{5,15})\b`, Accept: hasDigit, Keyed: true},
+		{Name: "REGISTRATION-ID", Pattern: `(?i)\b(?:(?:student|registration|enrollment)\s*(?:no|number|id|#|:)|reg\s*(?:no|number|id|#))\s*[:#]?\s*(?P<v>[A-Z0-9\-]{5,15})\b`, Accept: hasDigit, Keyed: true},
 	}
 }
 

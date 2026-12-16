@@ -9,6 +9,8 @@ These cases are known and deliberate. Do not rely on `redactr` for them.
 - Of a multi-word quoted password, only the first word is redacted.
 - A quoted password with a quote character among its first characters
   (`"it's-..."`) can be missed.
+- A password with `/` in a URL that is not `http`, `https` or a database URL.
+- A session value on the line after its key.
 
 ## Redacted although it is not a secret
 

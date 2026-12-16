@@ -25,3 +25,12 @@ func TestTable_ClosingQuoteIsNotAValue(t *testing.T) {
 		`log("api_key=", value="abcdefgh")`,
 	))
 }
+
+// False positives that a scan of real-looking files found.
+func TestTable_CorpusFalsePositives(t *testing.T) {
+	checkTables(t, nil, same(
+		`S3 = "s3://my-bucket:v1/path@2024"`,
+		":57A:SESS\n:59:2023-02-20",
+		"<reg:ActivityData1>",
+	))
+}
