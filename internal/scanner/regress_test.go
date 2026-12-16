@@ -32,5 +32,6 @@ func TestTable_CorpusFalsePositives(t *testing.T) {
 		`S3 = "s3://my-bucket:v1/path@2024"`,
 		":57A:SESS\n:59:2023-02-20",
 		"<reg:ActivityData1>",
+		"case \"pwd\", \"cwd_pwd\":\n\t\treturn x",
 	))
 }
