@@ -148,9 +148,8 @@ func DefaultPatterns() []PatternDef {
 		// CLIENT_SECRET, *_TOKEN). Redacts the whole KEY=value so the AI never
 		// sees the value when a tool reads your .env/credentials files.
 		{Name: "ENV-SECRET", Pattern: `(?i)\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*["']?\s*[=:]\s*(?P<v>` + quoted(noSpace, 6) + `|["']?[^\s'"]{6,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
-		// An unquoted password of several words on a dotenv line. Words with
-		// "-", "." or "/" can be a command, so they end the rule.
-		{Name: "GENERIC-SECRET", Pattern: `(?m)^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|_PASS)=(?P<v>[^\s'"#;&|<>$()]+(?: +[A-Za-z0-9!@%^*+]+)+)[ \t]*(?:#.*)?\r?$`, Accept: secretValue, Keyed: true, Literal: "PASS"},
+		// Known limit: of an unquoted value with spaces, only the first word is
+		// redacted. The next words can be a command, as in a shell script.
 		// netrc, on one line or several.
 		{Name: "PASSWORD", Pattern: `(?m)(?:\bmachine\s+\S+|^[ \t]*default)(?:\s+(?:login|account)\s+\S+)*\s+password\s+(?P<v>\S+)`, Accept: secretValue, Literal: "password"},
 		{Name: "PASSWORD", Pattern: curlUser + `"[^":\n]*:(?P<v>(?:\\.|[^"\\\n])+)"`, Accept: secretValue, Credential: true, Literal: "curl"},

@@ -212,19 +212,15 @@ func TestTable_URLUserinfo(t *testing.T) {
 
 func TestTable_QuotedPasswords(t *testing.T) {
 	checkTables(t, map[string]string{
-		`password = "correct horse battery"`:               "horse battery",
-		`{"password": "ab\"cdZq8 efgh"}`:                   "efgh",
-		`DB_PASSWORD='it is "Zq8wXv" ok'`:                  "Zq8wXv",
-		`passwd: "it's-Zq8wXv2L"`:                          "Zq8wXv2L",
-		`SECRET_KEY = "ab'cd$ef-Zq8wXv2L"`:                 "Zq8wXv2L",
-		`password="Zq8wXv2L`:                               "Zq8wXv2L",
-		"DB_PASSWORD=correct horse battery\nX=1":           "horse battery",
-		"export SSH_PASSPHRASE=correct horse battery # me": "horse battery",
-		`password = "Zq8 wXv" # "note"`:                    "wXv",
-		`SSH_PASSPHRASE="correct horse battery"`:           "horse battery",
-		`{"passphrase": "correct horse battery"}`:          "horse battery",
-		// A dotenv reading: in a shell script the command is lost too.
-		"PGPASSWORD=s3cretpw psql mydb": "s3cretpw psql",
+		`password = "correct horse battery"`:      "horse battery",
+		`{"password": "ab\"cdZq8 efgh"}`:          "efgh",
+		`DB_PASSWORD='it is "Zq8wXv" ok'`:         "Zq8wXv",
+		`passwd: "it's-Zq8wXv2L"`:                 "Zq8wXv2L",
+		`SECRET_KEY = "ab'cd$ef-Zq8wXv2L"`:        "Zq8wXv2L",
+		`password="Zq8wXv2L`:                      "Zq8wXv2L",
+		`password = "Zq8 wXv" # "note"`:           "wXv",
+		`SSH_PASSPHRASE="correct horse battery"`:  "horse battery",
+		`{"passphrase": "correct horse battery"}`: "horse battery",
 	}, map[string]string{
 		`"passwordHint": "Use at least 8 characters"`: "Use at least 8 characters",
 		`"passphraseHint": "Use several words"`:       "Use several words",
@@ -237,6 +233,12 @@ func TestTable_QuotedPasswords(t *testing.T) {
 		`log("password=", "missing")`:                 `", "missing")`,
 		"DB_PASSWORD=abc12345 # rotate monthly":       "# rotate monthly",
 		"DB_PASSWORD=abc12345 ./run.sh --verbose":     "./run.sh --verbose",
+		// Shell, CI and Dockerfile lines: the command after a value stays.
+		"PGPASSWORD=s3cretpw psql mydb":               "psql mydb",
+		"  DB_PASSWORD=s3cretpw make test":            "make test",
+		"export DB_PASSWORD=s3cretpw && psql mydb":    "&& psql mydb",
+		"RUN MYSQL_PASSWORD=s3cretpw mysqladmin ping": "mysqladmin ping",
+		"      DB_PASSWORD=s3cretpw pytest tests":     "pytest tests",
 		"password = os.Getenv and more words":         "and more words",
 	})
 }
