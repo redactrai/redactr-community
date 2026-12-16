@@ -130,7 +130,7 @@ func TestRedact_HexAndUUIDKeys(t *testing.T) {
 			}
 		}
 		for _, prefix := range []string{"commit ", "sha: ", "git rev ", "Merge: ", "HEAD is now at ", "parent ",
-			"request ", "trace_id=", "sessionId: ", `"message_id": "`, "build ", `{"id":"`, "https://github.com/a/b/commit/"} {
+			"request ", "trace_id=", `"message_id": "`, "build ", `{"id":"`, "https://github.com/a/b/commit/"} {
 			if out, _, _ := s.Redact(prefix + secret); out != prefix+secret {
 				t.Errorf("identifier redacted: %q -> %q", prefix+secret, out)
 			}

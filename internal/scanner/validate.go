@@ -6,10 +6,42 @@ import (
 	"unicode"
 )
 
+var (
+	// A variable: ${NAME}, a Make $(NAME) or a CI ${{ expression }}.
+	referenceRe = regexp.MustCompile(`\$\{\{\s*[\w.\-]+\s*\}\}|\$\{\w+\}|\$\([A-Z_][A-Z0-9_]*\)|\$[A-Za-z_]\w*`)
+	// What may stand between references: separators, or a path after one.
+	betweenRefsRe = regexp.MustCompile(`^(?:[:@,;.)}\-]*|(?:/[\w.\-]*)+[,;)}]*)$`)
+	// ${NAME:-default} and its sisters. The default is a literal in the file.
+	defaultRe = regexp.MustCompile(`^\$\{\w+:?[-=+](.*?)\}?[,;)]*$`)
+	// The start of a command or expression that goes on after a space, so no
+	// literal is in the match: $(cat file), ${{ secrets.X }}, ${NAME:?message}.
+	openRefRe = regexp.MustCompile(`^(?:\$\([\w./\-]+|\$\{\{|\$\{\w+:?\?.*)$`)
+)
+
+// bareReference reports whether v only refers to a value kept elsewhere.
+func bareReference(v string) bool {
+	if openRefRe.MatchString(v) {
+		return true
+	}
+	if m := defaultRe.FindStringSubmatch(v); m != nil {
+		return m[1] == "" || secretValue(m[1]) == 0
+	}
+	loc := referenceRe.FindStringIndex(v)
+	if loc == nil || loc[0] != 0 {
+		return false
+	}
+	for _, rest := range referenceRe.Split(v, -1) {
+		if !betweenRefsRe.MatchString(rest) {
+			return false
+		}
+	}
+	return true
+}
+
 // secretValue rejects values that are clearly not secrets: our own
 // placeholders, variable references and literals.
 func secretValue(v string) int {
-	if strings.HasPrefix(v, placeholderPrefix) || strings.HasPrefix(v, "${") || strings.HasPrefix(v, "$(") {
+	if strings.HasPrefix(v, placeholderPrefix) || bareReference(v) {
 		return 0
 	}
 	switch strings.ToLower(strings.TrimRight(v, ",;.)}")) {
@@ -23,16 +55,27 @@ var (
 	keyNameRe  = regexp.MustCompile(`^\w+`)
 	camelRe    = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 	countKeyRe = regexp.MustCompile(`tokens$|token_?count$|_(?:limit|size|len|length|count|ttl)$`)
+	// An absolute, home or relative directory, as a shell's PWD holds.
+	directoryRe = regexp.MustCompile(`^(?:/[a-z]+|(?:~|\.{1,2}|[A-Za-z]:)?(?:[/\\][\w.\- ]*){2,})$`)
+	// A word or an identifier made of words: identifier, STRING_LITERAL, eofToken.
+	plainWordRe = regexp.MustCompile(`^(?:[a-z]+(?:[A-Z][a-z]+)*|[A-Z]+)(?:_(?:[a-z]+|[A-Z]+))*$`)
 )
 
 // notSecret reports an assignment whose key says the value is no secret:
-// a number for a count (max_tokens: 128000) or a word for a type
-// (token_type: Bearer_token).
+// a number for a count (max_tokens: 128000), a word for a type
+// (token_type: Bearer_token) or for a parser's token (token: identifier), and
+// a directory for pwd.
 func notSecret(key, v string) bool {
 	name := strings.ToLower(camelRe.ReplaceAllString(keyNameRe.FindString(key), "${1}_${2}"))
 	v = strings.TrimRight(v, ",;.)}")
 	if strings.HasSuffix(name, "_type") {
 		return !strings.ContainsAny(v, "0123456789+/=")
+	}
+	switch name {
+	case "pwd", "oldpwd", "cwd_pwd":
+		return directoryRe.MatchString(v)
+	case "token":
+		return len(v) <= maxWordLen && plainWordRe.MatchString(v) && pronounceable(v)
 	}
 	return countKeyRe.MatchString(name) && strings.Trim(v, "0123456789,") == ""
 }

@@ -140,12 +140,14 @@ var (
 	letterRunRe = regexp.MustCompile(`[A-Z]?[a-z]+|[A-Z]+`)
 	// A word that names a credential, such as apiKey or accesstoken.
 	secretWordRe = regexp.MustCompile(`(?i)(?:key|token|secret)s?$`)
+	// A word that names a login: what follows it lets its holder in.
+	loginWordRe = regexp.MustCompile(`(?i)(?:session(?:id)?|sessid|cookie)s?$|^(?:sid|csrf|xsrf|auth)$`)
 )
 
 // Words that, directly before a hex ID or UUID, show that it is an identifier.
 var identifierWords = map[string]bool{
 	"commit": true, "commits": true, "sha": true, "rev": true, "merge": true, "merged": true,
-	"head": true, "parent": true, "request": true, "trace": true, "session": true,
+	"head": true, "parent": true, "request": true, "trace": true,
 	"message": true, "build": true, "id": true,
 }
 
@@ -157,8 +159,9 @@ const (
 )
 
 // identifierContext reports whether text[start:end] is named as an identifier:
-// an identifier word stands directly before it, and no key, token or secret is
-// near it on the line. Without that, a hex string or UUID can be an API key.
+// an identifier word stands directly before it, no key, token or secret is near
+// it on the line, and no session or cookie is named before it. Without that, a
+// hex string or UUID can be a credential.
 func identifierContext(text string, start, end int) bool {
 	before := text[max(start-contextLen, 0):start]
 	before = before[strings.LastIndexByte(before, '\n')+1:]
@@ -167,6 +170,11 @@ func identifierContext(text string, start, end int) bool {
 	// and tokenizer do not.
 	for _, w := range strings.FieldsFunc(before+" "+after, func(r rune) bool { return !isASCIILetter(r) }) {
 		if secretWordRe.MatchString(w) {
+			return false
+		}
+	}
+	for _, w := range letterRunRe.FindAllString(before, -1) { // splits sessionId
+		if loginWordRe.MatchString(w) {
 			return false
 		}
 	}
