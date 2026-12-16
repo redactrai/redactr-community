@@ -88,7 +88,7 @@ const urlPass = `(?:[^\s":]|:+(?:/:+)*(?:[^\s":/]|/[^\s":/]))*(?::+(?:/:+)*/?)?`
 const sessionName = `(?:(?:\b|_)(?:php|j)?(?:sess(?:ion)?(?:[_-]?id)?|sid|cookie)|(?-i:Sess(?:ion)?(?:I[Dd])?|Cookie)|[cx]srf(?:[_-]?(?:id|token))?)`
 
 // A curl user option, on the same command line or a continued one.
-const curlUser = `\bcurl\b(?:\\\r?\n|[^\n|;])*?\s(?:-[a-zA-Z]*u[ \t]*|--user[ \t=]+)`
+const curlUser = `\bcurl\b(?:\\\r?\n|[^\n|;&]|&[^&\n|;])*?\s(?:-[a-zA-Z]*u[ \t]*|--user[ \t=]+)`
 
 // What a quoted value holds. noSpace is for keys that only contain a secret
 // word, whose quoted values are often prose.
@@ -142,7 +142,7 @@ func DefaultPatterns() []PatternDef {
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^` + urlUserStop + `]{12,})@`, Credential: true, Literal: "@"},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`, Credential: true, Literal: "="},
 		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
-		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:password|passwd|pwd|_pass\b)["']?\s*[=:]\s*(?P<v>` + quoted(anyText, 4) + `|["']?[^\s'"]{4,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
+		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:password|passwd|passphrase|pwd|_pass\b)["']?\s*[=:]\s*(?P<v>` + quoted(anyText, 4) + `|["']?[^\s'"]{4,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
 		// .env-style assignments where the KEY name signals a secret, including
 		// prefixes/suffixes (DATABASE_PASSWORD, STRIPE_API_KEY, *_ACCESS_KEY,
 		// CLIENT_SECRET, *_TOKEN). Redacts the whole KEY=value so the AI never

@@ -11,6 +11,8 @@ var (
 	referenceRe = regexp.MustCompile(`\$\{\{\s*[\w.\-]+\s*\}\}|\$\{\w+\}|\$\([A-Z_][A-Z0-9_]*\)|\$[A-Z_][A-Z0-9_]*\b`)
 	// What may stand between references: separators, or a path after one.
 	betweenRefsRe = regexp.MustCompile(`^(?:[:@,;.)}\-]*|(?:/[\w.\-]*)+[,;)}]*)$`)
+	// A slot that code fills in: %s or {name}.
+	formatSlotRe = regexp.MustCompile(`^(?:%[sv]|\{[\w.]*\})$`)
 	// ${NAME:-default} and its sisters. The default is a literal in the file.
 	defaultRe = regexp.MustCompile(`^\$\{\w+:?[-=+](.*?)\}?[,;)]*$`)
 	// The start of a command or expression that goes on after a space, so no
@@ -89,7 +91,7 @@ func trimQuote(v string) int { return len(strings.TrimRight(v, "\"'`")) }
 // "?" or "#" are a port and a path or query that contains "@", not a password.
 // The same holds for digits then a delimiter that ends a URL in text or code.
 func urlPassword(v string) int {
-	if bareReference(v) {
+	if bareReference(v) || formatSlotRe.MatchString(strings.TrimSuffix(v, "@")) {
 		return 0
 	}
 	if rest := strings.TrimLeft(v, "0123456789"); len(rest) < len(v) && rest != "" && strings.IndexByte("/?#'`,;|)<>]}", rest[0]) >= 0 {

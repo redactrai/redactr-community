@@ -204,6 +204,9 @@ func TestTable_URLUserinfo(t *testing.T) {
 		"postgres://${DB_USER}:${DB_PASS}@db/app",
 		"git+ssh://git@build/x/y.git",
 		"ws://localhost:5173/@vite/client",
+		`fmt.Sprintf("postgres://%s:%s@%s/%s", u, p, h, d)`,
+		`f"postgresql://{user}:{pw}@{host}/db"`,
+		`f"https://{user}:{self.pw}@{host}"`,
 	))
 }
 
@@ -218,8 +221,13 @@ func TestTable_QuotedPasswords(t *testing.T) {
 		"DB_PASSWORD=correct horse battery\nX=1":           "horse battery",
 		"export SSH_PASSPHRASE=correct horse battery # me": "horse battery",
 		`password = "Zq8 wXv" # "note"`:                    "wXv",
+		`SSH_PASSPHRASE="correct horse battery"`:           "horse battery",
+		`{"passphrase": "correct horse battery"}`:          "horse battery",
+		// A dotenv reading: in a shell script the command is lost too.
+		"PGPASSWORD=s3cretpw psql mydb": "s3cretpw psql",
 	}, map[string]string{
 		`"passwordHint": "Use at least 8 characters"`: "Use at least 8 characters",
+		`"passphraseHint": "Use several words"`:       "Use several words",
 		`placeholder="Enter your password"`:           "Enter your password",
 		`password = "${DB_PASS}"`:                     "${DB_PASS}",
 		`password: "$(cat /run/secrets/pw)"`:          "cat /run/secrets/pw",
@@ -273,6 +281,7 @@ func TestTable_NetrcAndCurl(t *testing.T) {
 		"docker run -u 1000:1000 alpine",
 		"curl -s https://h | xargs docker run -u 1000:1000",
 		"curl -u bob https://h",
+		"curl https://h && docker run -u 1000:1000 alpine",
 		`curl -u "$USER:$PASS" https://h`,
 		"curl -u bob:${TOKEN} https://h",
 	))
