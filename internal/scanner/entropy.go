@@ -3,6 +3,7 @@ package scanner
 import (
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -146,6 +147,13 @@ var (
 	cookieHeaderRe = regexp.MustCompile(`(?i)cookie["']?\s*:`)
 )
 
+// Identifier words that name a kind of object, so a login word earlier on the
+// line does not matter. A bare "id" can belong to a session.
+var strongIdentifierWords = map[string]bool{
+	"commit": true, "commits": true, "sha": true, "rev": true, "merge": true, "merged": true,
+	"head": true, "parent": true, "request": true, "trace": true, "message": true, "build": true,
+}
+
 // Words that, directly before a hex ID or UUID, show that it is an identifier.
 var identifierWords = map[string]bool{
 	"commit": true, "commits": true, "sha": true, "rev": true, "merge": true, "merged": true,
@@ -163,7 +171,9 @@ const (
 
 // identifierContext reports whether text[start:end] is named as an identifier:
 // an identifier word stands directly before it, no key, token or secret is near
-// it on the line, its key names no login, and it is not in a cookie header.
+// it on the line, its key names no login, and it is not in a cookie header. A
+// login word earlier on the line also disqualifies it, unless the identifier
+// word is a strong one.
 // Without that, a hex string or UUID can be a credential.
 func identifierContext(text string, start, end int) bool {
 	before := text[max(start-contextLen, 0):start]
@@ -191,7 +201,14 @@ func identifierContext(text string, start, end int) bool {
 	}
 	last := lead[len(strings.TrimRightFunc(lead, isASCIILetter)):]
 	words := letterRunRe.FindAllString(last, -1) // splits sessionId
-	return len(words) > 0 && identifierWords[strings.ToLower(words[len(words)-1])]
+	if len(words) == 0 {
+		return false
+	}
+	word := strings.ToLower(words[len(words)-1])
+	if strongIdentifierWords[word] {
+		return true
+	}
+	return identifierWords[word] && !slices.ContainsFunc(letterRunRe.FindAllString(before, -1), loginWordRe.MatchString)
 }
 
 func isASCIILetter(r rune) bool {
@@ -278,5 +295,5 @@ func englishLike(piece string) bool {
 			common++
 		}
 	}
-	return common*4 >= pairs*3
+	return common*3 >= pairs*2
 }

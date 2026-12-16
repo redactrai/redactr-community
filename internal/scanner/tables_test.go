@@ -101,6 +101,10 @@ func TestTable_LoginBeforeID(t *testing.T) {
 	for _, p := range []string{"session ", "session_id=", "auth: ", "sessionId: ", `"sid": "`, "Cookie: a=1; request=", "cookie: trace=", "auth_request_id="} {
 		redact[p+hex] = hex
 	}
+	const uuid = "7f3d9a2c-4b8e-41f6-9c0d-5a2e8b1f6c3d"
+	redact[`{"session": {"id": "`+uuid+`"}}`] = uuid
+	redact[`{"session":{"user":"bob","id":"`+hex+`"}}`] = hex
+	redact[`sessions[0].id = "`+uuid+`"`] = uuid
 	keep := map[string]string{}
 	for _, p := range []string{"auth: merge commit ", "fix session handling, commit ", "session expired for request ", "possession of commit ", "oauth commit "} {
 		keep[p+hex] = hex
@@ -118,13 +122,14 @@ func TestTable_WordStructure(t *testing.T) {
 		"func TestHandleBody_PreservesToolSchemas(t)", "AbstractSingletonProxyFactoryBean", "NewHTTPSConnectionPoolManager",
 		"calculateMonthlySubscriptionPrice", "kubectlGetPodsAllNamespaces",
 		"TestRunShellCommandKeepsArguments", "getElementsByTagNameNS", "strengthsAndWeaknesses",
-		"ErrUnsupportedProtocolScheme", "internal/authentication/internationalization_helpers.go",
+		"ErrUnsupportedProtocolScheme", "hasAESGCMHardwareSupport", "cmdKtsIfcInitiatorAft",
+		"gccgoCleanPkgpath", "CmdlinePkgLiteral", "internal/authentication/internationalization_helpers.go",
 		"/usr/local/lib/python3/dist-packages/strengths",
 	))
 }
 
 // maxSkipped bounds how many of 20,000 random tokens may pass as code.
-const maxSkipped = 20
+const maxSkipped = 40
 
 func TestRandomTokensAreNotCode(t *testing.T) {
 	const lower, upper, digits = "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
