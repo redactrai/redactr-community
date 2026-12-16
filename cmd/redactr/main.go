@@ -206,6 +206,19 @@ func defaultShell(goos, env string) (string, string) {
 	return "/bin/sh", "-c"
 }
 
+// runShellCommand runs command in the user's shell on this terminal. An empty
+// command opens the shell itself.
+func runShellCommand(env []string, command string) {
+	sh, flag := defaultShell(runtime.GOOS, os.Getenv("SHELL"))
+	c := exec.Command(sh)
+	if command != "" {
+		c.Args = append(c.Args, flag, command)
+	}
+	c.Env = env
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	_ = c.Run()
+}
+
 // runRun ensures the proxy is up, then launches the given command in a shell that
 // already carries the proxy environment (e.g. `redactr run claude`).
 // For GUI tools, it prints an informational note instead of injecting proxy env
@@ -220,20 +233,12 @@ func runRun(args []string) {
 		fmt.Fprintf(os.Stderr, "note: %s is a GUI tool — env vars don't reach GUI apps.\n", args[0])
 		fmt.Fprintln(os.Stderr, "      GUI tools are protected by the system proxy when the daemon is enabled.")
 		fmt.Fprintln(os.Stderr, "      Ensure it's on with: redactr enable")
-		sh, flag := defaultShell(runtime.GOOS, os.Getenv("SHELL"))
-		c := exec.Command(sh, flag, strings.Join(args, " "))
-		c.Env = os.Environ()
-		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-		_ = c.Run()
+		runShellCommand(os.Environ(), strings.Join(args, " "))
 		return
 	}
 	cert, _ := caPaths()
 	addr, stop := ensureProxy()
-	sh, flag := defaultShell(runtime.GOOS, os.Getenv("SHELL"))
-	c := exec.Command(sh, flag, strings.Join(args, " "))
-	c.Env = append(os.Environ(), cli.ProxyEnv(addr, cert)...)
-	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-	_ = c.Run()
+	runShellCommand(append(os.Environ(), cli.ProxyEnv(addr, cert)...), strings.Join(args, " "))
 	if stop != nil {
 		close(stop)
 	}
@@ -245,11 +250,7 @@ func runShell() {
 	cli.MaybeShowFirstRun()
 	cert, _ := caPaths()
 	addr, stop := ensureProxy()
-	sh, _ := defaultShell(runtime.GOOS, os.Getenv("SHELL"))
-	c := exec.Command(sh)
-	c.Env = append(os.Environ(), cli.ProxyEnv(addr, cert)...)
-	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-	_ = c.Run()
+	runShellCommand(append(os.Environ(), cli.ProxyEnv(addr, cert)...), "")
 	if stop != nil {
 		close(stop)
 	}

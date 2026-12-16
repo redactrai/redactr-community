@@ -12,8 +12,11 @@ type Span struct {
 	Label      string
 }
 
+// placeholderPrefix starts every placeholder; rules use it to skip our own.
+const placeholderPrefix = "[REDACTED-"
+
 // Placeholder is the text that replaces the span.
-func (s Span) Placeholder() string { return "[REDACTED-" + s.Label + "]" }
+func (s Span) Placeholder() string { return placeholderPrefix + s.Label + "]" }
 
 // Spans returns the regions of text to redact, sorted and non-overlapping.
 func (s *RegexScanner) Spans(text string) []Span {

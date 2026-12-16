@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 )
 
 // PatternDef pairs a human-readable label with a regex pattern string.
@@ -13,6 +14,9 @@ type PatternDef struct {
 	// Accept, if set, returns how many leading bytes of the match are sensitive
 	// (0 rejects the match). Go's regexp has no lookahead, so checks live here.
 	Accept func(string) int
+	// Literal, if set, is text that every match contains. A text without it is
+	// not searched. A rule that ignores case must not use letters here.
+	Literal string
 	// Skip, if set, rejects a match by the text before the value (the key name).
 	Skip func(key, value string) bool
 	// Keyed marks a rule that needs a keyword before the value.
@@ -35,6 +39,7 @@ type compiledPattern struct {
 	skip   func(key, value string) bool
 
 	keyed, credential bool
+	literal           string
 }
 
 // RegexScanner detects sensitive data using regex patterns and a heuristic Shannon-entropy
@@ -55,7 +60,7 @@ func New() *RegexScanner {
 		if group < 0 {
 			group = 0
 		}
-		compiled = append(compiled, compiledPattern{name: p.Name, re: re, group: group, accept: p.Accept, skip: p.Skip, keyed: p.Keyed, credential: p.Credential})
+		compiled = append(compiled, compiledPattern{name: p.Name, re: re, group: group, accept: p.Accept, skip: p.Skip, keyed: p.Keyed, credential: p.Credential, literal: p.Literal})
 	}
 	return &RegexScanner{patterns: compiled}
 }
@@ -73,7 +78,7 @@ const (
 // DefaultPatterns returns the ~30 built-in regex pattern definitions.
 func DefaultPatterns() []PatternDef {
 	return []PatternDef{
-		{Name: "EMAIL", Pattern: `[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`},
+		{Name: "EMAIL", Pattern: `[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`, Literal: "@"},
 
 		// SSN: require separators (dashes or spaces) — bare 9-digit numbers cause massive FPs
 		{Name: "SSN", Pattern: `\b\d{3}-\d{2}-\d{4}\b`},
@@ -82,25 +87,25 @@ func DefaultPatterns() []PatternDef {
 		{Name: "CREDIT-CARD", Pattern: `\b\d{4}[\s\-]\d{4}[\s\-]\d{4}[\s\-]\d{4}\b`},
 
 		// Phone: require parens, separators, or + prefix — bare digit runs match financial refs
-		{Name: "PHONE", Pattern: `\(\d{3}\)[\s.\-]?\d{3}[\s.\-]?\d{4}`},
+		{Name: "PHONE", Pattern: `\(\d{3}\)[\s.\-]?\d{3}[\s.\-]?\d{4}`, Literal: "("},
 		{Name: "PHONE", Pattern: `\b\d{3}[\-\.]\d{3}[\-\.]\d{4}\b`},
-		{Name: "PHONE", Pattern: `\+\d{1,4}[\s\-.]?\(?\d{1,5}\)?[\s\-.]?\d{2,5}[\s\-.]?\d{2,5}[\s\-.]?\d{0,5}`},
+		{Name: "PHONE", Pattern: `\+\d{1,4}[\s\-.]?\(?\d{1,5}\)?[\s\-.]?\d{2,5}[\s\-.]?\d{2,5}[\s\-.]?\d{0,5}`, Literal: "+"},
 		{Name: "PHONE", Pattern: `\b0\d{2,4}[\s.\-]\d{3,8}[\s.\-]?\d{0,6}\b`},
 		{Name: "PHONE", Pattern: `\b00\d{2,4}[\s.\-]\d{2,5}[\s\-.]?\d{3,5}[\s\-.]?\d{0,5}\b`},
 
-		{Name: "AWS-ACCESS-KEY", Pattern: `AKIA[0-9A-Z]{16}`, Credential: true},
+		{Name: "AWS-ACCESS-KEY", Pattern: `AKIA[0-9A-Z]{16}`, Credential: true, Literal: "AKIA"},
 		{Name: "AWS-SECRET-KEY", Pattern: `(?i)aws_secret_access_key["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=]{40})`, Keyed: true, Credential: true},
-		{Name: "GCP-API-KEY", Pattern: `AIza[0-9A-Za-z\-_]{35}`, Credential: true},
+		{Name: "GCP-API-KEY", Pattern: `AIza[0-9A-Za-z\-_]{35}`, Credential: true, Literal: "AIza"},
 		// Any key type, BEGIN to END.
-		{Name: "PRIVATE-KEY", Pattern: `(?s)` + keyHeader + `.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`, Credential: true},
+		{Name: "PRIVATE-KEY", Pattern: `(?s)` + keyHeader + `.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`, Credential: true, Literal: "-----BEGIN"},
 		// A truncated block (no END line): only PEM header lines and base64 lines
 		// belong to it, so code that merely quotes the header keeps its text.
-		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote, Credential: true},
-		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`, Credential: true},
-		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|rediss?|amqps?)://(?:[^\s"]*@)?[^\s"<>]+`, Credential: true},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^\s/:@"?#]+:(?P<v>[^\s"]+)@`, Accept: urlPassword, Credential: true},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^\s/:@"?#]{12,})@`, Credential: true},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`, Credential: true},
+		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote, Credential: true, Literal: "-----BEGIN"},
+		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`, Credential: true, Literal: "eyJ"},
+		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|rediss?|amqps?)://(?:[^\s"]*@)?[^\s"<>]+`, Credential: true, Literal: "://"},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^\s/:@"?#]+:(?P<v>[^\s"]+)@`, Accept: urlPassword, Credential: true, Literal: "@"},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^\s/:@"?#]{12,})@`, Credential: true, Literal: "@"},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`, Credential: true, Literal: "="},
 		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue, Keyed: true},
 		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:password|passwd|pwd|_pass\b)["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{4,})`, Accept: secretValue, Keyed: true},
 		// .env-style assignments where the KEY name signals a secret, including
@@ -139,7 +144,7 @@ func DefaultPatterns() []PatternDef {
 		{Name: "PASSWORD", Pattern: `(?i)\b(?:password|passwd|pwd|passcode|wachtwoord)\s+(?:is|was)\s+["']?(?P<v>[^\s,;"']{4,40})`, Accept: spokenPassword, Keyed: true},
 
 		// Credit card expiration dates
-		{Name: "CC-EXPIRY", Pattern: `\b(?:0[1-9]|1[0-2])\/(?:2[0-9]|3[0-9])\b`},
+		{Name: "CC-EXPIRY", Pattern: `\b(?:0[1-9]|1[0-2])\/(?:2[0-9]|3[0-9])\b`, Literal: "/"},
 
 		// US bank routing / account numbers with keyword context
 		{Name: "BANK-ACCOUNT", Pattern: `(?i)(?:account|acct|routing)\s*(?:no|number|num|#|:)\s*[A-Z]{0,4}\d{6,18}\b`, Keyed: true},
@@ -156,7 +161,7 @@ func DefaultPatterns() []PatternDef {
 func (s *RegexScanner) match(text string, use func(compiledPattern) bool) []Finding {
 	var findings []Finding
 	for _, p := range s.patterns {
-		if !use(p) {
+		if !use(p) || !strings.Contains(text, p.literal) {
 			continue
 		}
 		for _, idx := range p.re.FindAllStringSubmatchIndex(text, -1) {
@@ -194,7 +199,7 @@ func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
 
 	// Append entropy findings that do not overlap any regex finding. Entropy
 	// tokens never overlap each other, so only the regex findings count.
-	regexSpans := indexIntervals(findings, func(Finding) bool { return true })
+	regexSpans := indexIntervals(findings)
 	for _, ef := range entropyFindings(text) {
 		if regexSpans.maxEnd(ef.End-1) <= ef.Start {
 			findings = append(findings, ef)
@@ -205,7 +210,7 @@ func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
 	// so e.g. AWS_ACCESS_KEY_ID=AKIA... keeps the precise AWS-ACCESS-KEY label.
 	// A wider catch-all stays: dropping it would leak the rest of the value.
 	generic := map[string]bool{"ENV-SECRET": true, "GENERIC-SECRET": true}
-	specific := indexIntervals(findings, func(f Finding) bool { return !generic[f.Label] })
+	specific := indexIntervals(slices.DeleteFunc(slices.Clone(findings), func(f Finding) bool { return generic[f.Label] }))
 	var kept []Finding
 	for _, fd := range findings {
 		if generic[fd.Label] && specific.maxEnd(fd.Start) >= fd.End {
@@ -224,12 +229,10 @@ type intervals struct {
 	ends   []int // ends[i] is the largest End among starts[0..i]
 }
 
-func indexIntervals(findings []Finding, use func(Finding) bool) intervals {
-	var sel [][2]int
-	for _, f := range findings {
-		if use(f) {
-			sel = append(sel, [2]int{f.Start, f.End})
-		}
+func indexIntervals(findings []Finding) intervals {
+	sel := make([][2]int, len(findings))
+	for i, f := range findings {
+		sel[i] = [2]int{f.Start, f.End}
 	}
 	slices.SortFunc(sel, func(a, b [2]int) int { return a[0] - b[0] })
 	iv := intervals{starts: make([]int, len(sel)), ends: make([]int, len(sel))}

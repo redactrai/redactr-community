@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -126,12 +125,28 @@ func isBase64DataURL(s string) bool {
 	if !found || !strings.HasSuffix(head, ";base64") {
 		return false
 	}
-	payload := s[len(head)+1:]
-	if _, err := base64.StdEncoding.DecodeString(payload); err == nil {
-		return true
+	return isBase64(s[len(head)+1:])
+}
+
+// isBase64 reports whether s decodes as standard base64, padded or not, without
+// decoding it. Like the decoder, it ignores line breaks.
+func isBase64(s string) bool {
+	chars, pad := 0, 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\r' || c == '\n':
+		case c == '=':
+			pad++
+		case pad == 0 && (c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/'):
+			chars++
+		default:
+			return false
+		}
 	}
-	_, err := base64.RawStdEncoding.DecodeString(payload) // no padding
-	return err == nil
+	if pad == 0 {
+		return chars%4 != 1
+	}
+	return pad <= 2 && (chars+pad)%4 == 0
 }
 
 // str redacts one string value. key, when set, is its member name in tool data:
@@ -165,28 +180,36 @@ func (r *redactor) apply(n *node, spans []scanner.Span) {
 	r.replace(n, scanner.Apply(*n.str, spans))
 }
 
-// data redacts every string in free-form tool input and output.
-func (r *redactor) data(n *node, key string) {
+// data redacts every string in free-form input and output, where member names
+// belong to the user. With typedParts, typed API parts inside keep their
+// structure.
+func (r *redactor) data(n *node, key string, typedParts bool) {
 	if n.str != nil {
 		r.str(n, key)
 		return
+	}
+	if typedParts {
+		if t := n.text("type"); strings.HasPrefix(t, "input_") || t == "computer_screenshot" {
+			r.content(n)
+			return
+		}
 	}
 	for i, kid := range n.kids {
 		if n.object {
 			key = n.keys[i]
 		}
-		r.data(kid, key)
+		r.data(kid, key, typedParts)
 	}
 }
 
 // arguments handles tool arguments that are JSON encoded inside a string.
 func (r *redactor) arguments(n *node) {
 	if n.str == nil {
-		r.data(n, "")
+		r.data(n, "", false)
 		return
 	}
 	inner := &redactor{find: r.find}
-	out, err := inner.rewrite([]byte(*n.str), inner.data)
+	out, err := inner.rewrite([]byte(*n.str), func(n *node) { inner.data(n, "", false) })
 	if err != nil {
 		r.str(n, "")
 		return
@@ -266,35 +289,14 @@ func (r *redactor) content(n *node) {
 		case key == "data" && binary:
 		case key == "result" && n.text("type") == "image_generation_call": // base64
 		case (key == "variables" || key == "attributes" || key == "output") && kid.object:
-			r.free(kid, "")
+			r.data(kid, "", true)
 		case key == "arguments":
 			r.arguments(kid)
-		case key == "input" && kid.str != nil:
-			r.str(kid, "")
 		case key == "input" || key == "args" || key == "response" || key == "action":
-			r.data(kid, "")
+			r.data(kid, "", false)
 		default:
 			r.content(kid)
 		}
-	}
-}
-
-// free redacts a free-form container, where member names belong to the user.
-// Typed API parts inside it keep their structure.
-func (r *redactor) free(n *node, key string) {
-	if n.str != nil {
-		r.str(n, key)
-		return
-	}
-	if t := n.text("type"); strings.HasPrefix(t, "input_") || t == "computer_screenshot" {
-		r.content(n)
-		return
-	}
-	for i, kid := range n.kids {
-		if n.object {
-			key = n.keys[i]
-		}
-		r.free(kid, key)
 	}
 }
 
@@ -357,7 +359,7 @@ func (r *redactor) request(n *node, top bool) {
 
 // rewrite parses body (one JSON value, or several as in JSON Lines), lets walk
 // record edits, and returns the body with those edits applied.
-func (r *redactor) rewrite(body []byte, walk func(*node, string)) ([]byte, error) {
+func (r *redactor) rewrite(body []byte, walk func(*node)) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var roots []*node
@@ -375,7 +377,7 @@ func (r *redactor) rewrite(body []byte, walk func(*node, string)) ([]byte, error
 		return body, errNotJSON
 	}
 	for _, n := range roots {
-		walk(n, "")
+		walk(n)
 	}
 	if len(r.edits) == 0 {
 		return body, nil

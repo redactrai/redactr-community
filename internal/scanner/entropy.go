@@ -150,9 +150,10 @@ var identifierWords = map[string]bool{
 }
 
 const (
-	contextLen    = 40 // bytes on each side of an ID that can name it
-	maxWordLen    = 30
-	maxConsonants = 6 // "strengths" has five in a row
+	contextLen       = 40 // bytes on each side of an ID that can name it
+	minIdentifierLen = 36 // a UUID; a commit ID is longer
+	maxWordLen       = 30
+	maxConsonants    = 6 // "strengths" has five in a row
 )
 
 // identifierContext reports whether text[start:end] is named as an identifier:
@@ -205,15 +206,19 @@ func pronounceable(piece string) bool {
 // word or a named identifier, as in a file path or a function name. Random
 // secrets fail this on at least one piece.
 func looksLikeCode(text string, start, end int) bool {
-	rest := []byte(text[start:end])
-	for _, m := range identifierRe.FindAllStringIndex(text[start:end], -1) {
-		if identifierContext(text, start+m[0], start+m[1]) {
-			for i := m[0]; i < m[1]; i++ {
-				rest[i] = '/' // a separator: nothing left to check
+	rest := text[start:end]
+	if len(rest) >= minIdentifierLen {
+		b := []byte(rest)
+		for _, m := range identifierRe.FindAllStringIndex(rest, -1) {
+			if identifierContext(text, start+m[0], start+m[1]) {
+				for i := m[0]; i < m[1]; i++ {
+					b[i] = '/' // a separator: nothing left to check
+				}
 			}
 		}
+		rest = string(b)
 	}
-	for _, piece := range strings.FieldsFunc(string(rest), func(r rune) bool { return strings.ContainsRune("/._-=+", r) }) {
+	for piece := range strings.FieldsFuncSeq(rest, func(r rune) bool { return strings.ContainsRune("/._-=+", r) }) {
 		if !wordRe.MatchString(piece) || !pronounceable(piece) {
 			return false
 		}

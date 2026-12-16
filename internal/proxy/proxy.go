@@ -53,7 +53,7 @@ func (h *bodyHandler) handleBody(body []byte) ([]byte, int, error) {
 		return body, 0, nil
 	}
 	r := &redactor{find: h.find}
-	out, err := r.rewrite(body, func(n *node, _ string) { r.request(n, true) })
+	out, err := r.rewrite(body, func(n *node) { r.request(n, true) })
 	if err != nil {
 		return body, 0, err
 	}
@@ -172,7 +172,8 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 	gp.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
 		var body []byte
 		var readErr error
-		if req.Body != nil {
+		hasBody := req.Body != nil
+		if hasBody {
 			body, readErr = io.ReadAll(req.Body)
 			req.Body.Close()
 		}
@@ -202,16 +203,16 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 			req.Header.Del("Content-Encoding") // the rewritten body is plain
 		}
 
-		if req.Body != nil {
-			req.Body = io.NopCloser(bytes.NewReader(newBody))
-			if readErr == nil { // a partial body keeps its length, so sending it fails
-				req.ContentLength = int64(len(newBody))
-			}
-		}
 		ctx.UserData = status
-
-		if onRedact != nil && req.Body != nil && readErr == nil {
-			onRedact(req.Host, n)
+		if !hasBody {
+			return req, nil
+		}
+		req.Body = io.NopCloser(bytes.NewReader(newBody))
+		if readErr == nil { // a partial body keeps its length, so sending it fails
+			req.ContentLength = int64(len(newBody))
+			if onRedact != nil {
+				onRedact(req.Host, n)
+			}
 		}
 
 		return req, nil

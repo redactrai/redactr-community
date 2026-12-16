@@ -9,7 +9,7 @@ import (
 // secretValue rejects values that are clearly not secrets: our own
 // placeholders, variable references and literals.
 func secretValue(v string) int {
-	if strings.HasPrefix(v, "[REDACTED-") || strings.HasPrefix(v, "${") || strings.HasPrefix(v, "$(") {
+	if strings.HasPrefix(v, placeholderPrefix) || strings.HasPrefix(v, "${") || strings.HasPrefix(v, "$(") {
 		return 0
 	}
 	switch strings.ToLower(strings.TrimRight(v, ",;.)}")) {
@@ -52,7 +52,7 @@ func urlPassword(v string) int {
 // spokenPassword accepts "password is X" only when X does not look like a word.
 func spokenPassword(v string) int {
 	v = strings.TrimRight(v, ".!?)")
-	if len(v) < 4 || strings.HasPrefix(v, "[REDACTED-") {
+	if len(v) < 4 || strings.HasPrefix(v, placeholderPrefix) {
 		return 0
 	}
 	for i, r := range v {
