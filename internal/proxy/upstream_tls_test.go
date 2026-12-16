@@ -1,7 +1,8 @@
 package proxy_test
 
 // upstream_tls_test.go proves that the proxy verifies the certificate of every
-// TLS server it connects to. The test CA is made trusted with SSL_CERT_FILE.
+// TLS server it connects to. The test CA is made trusted with SSL_CERT_FILE or
+// NODE_EXTRA_CA_CERTS.
 
 import (
 	"crypto/tls"
@@ -32,15 +33,17 @@ func newCA(t *testing.T) *certgen.CA {
 	return ca
 }
 
-// trustViaEnv writes ca to a file and points SSL_CERT_FILE at it.
-func trustViaEnv(t *testing.T, ca *certgen.CA) {
+// trustViaEnv writes ca to a file and points the variable env at it.
+func trustViaEnv(t *testing.T, env string, ca *certgen.CA) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "roots.pem")
 	b := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Cert.Raw})
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("SSL_CERT_FILE", path)
+	t.Setenv("SSL_CERT_FILE", "")
+	t.Setenv("NODE_EXTRA_CA_CERTS", "")
+	t.Setenv(env, path)
 }
 
 // tlsServer starts a TLS server with a certificate for name, signed by ca.
@@ -77,10 +80,12 @@ var upstreamCases = []struct {
 	untrusted bool
 	certName  string
 	ok        bool
+	env       string // variable that names the trusted root
 }{
-	{"trusted", false, "localhost", true},
-	{"untrusted", true, "localhost", false},
-	{"wrong host", false, "wrong.example", false},
+	{"trusted", false, "localhost", true, "SSL_CERT_FILE"},
+	{"trusted by NODE_EXTRA_CA_CERTS", false, "localhost", true, "NODE_EXTRA_CA_CERTS"},
+	{"untrusted", true, "localhost", false, "SSL_CERT_FILE"},
+	{"wrong host", false, "wrong.example", false, "SSL_CERT_FILE"},
 }
 
 func TestUpstreamTLSVerification(t *testing.T) {
@@ -91,7 +96,7 @@ func TestUpstreamTLSVerification(t *testing.T) {
 			if tc.untrusted {
 				issuer = newCA(t)
 			}
-			trustViaEnv(t, trusted)
+			trustViaEnv(t, tc.env, trusted)
 
 			// Allow-list localhost so that the proxy intercepts the tunnel.
 			home := t.TempDir()
@@ -119,25 +124,50 @@ func TestUpstreamTLSVerification(t *testing.T) {
 
 			for _, websocket := range []bool{false, true} {
 				hits.Store(0)
-				req, err := http.NewRequest(http.MethodGet, localhostURL(t, upstream), nil)
+				method, body := http.MethodPost, io.Reader(strings.NewReader("marker-body"))
+				if websocket {
+					method, body = http.MethodGet, nil
+				}
+				req, err := http.NewRequest(method, localhostURL(t, upstream)+"/marker-path?q=marker-query", body)
 				if err != nil {
 					t.Fatal(err)
 				}
+				req.Header.Set("X-Test", "marker-header")
 				if websocket {
 					req.Header.Set("Connection", "Upgrade")
 					req.Header.Set("Upgrade", "websocket")
 				}
 				resp, err := client.Do(req)
-				status := 0
+				status, reply := 0, ""
 				if err == nil {
 					status = resp.StatusCode
+					b, _ := io.ReadAll(resp.Body)
+					reply = string(b)
 					resp.Body.Close()
 				}
 				if tc.ok && (status != http.StatusTeapot || hits.Load() != 1) {
 					t.Errorf("websocket=%v: want request to pass, got status %d, err %v", websocket, status, err)
 				}
-				if !tc.ok && (status == http.StatusTeapot || hits.Load() != 0) {
-					t.Errorf("websocket=%v: want request refused, upstream got %d requests", websocket, hits.Load())
+				if tc.ok {
+					continue
+				}
+				// The client trusts only the MITM CA, so a response proves that
+				// the proxy intercepted the tunnel and refused the upstream.
+				if status != http.StatusBadGateway || hits.Load() != 0 {
+					t.Errorf("websocket=%v: want 502, got status %d, err %v, upstream requests %d", websocket, status, err, hits.Load())
+					continue
+				}
+				cause := "unknown authority"
+				if tc.certName != "localhost" {
+					cause = "not localhost"
+				}
+				for _, want := range []string{"certificate", cause, "SSL_CERT_FILE"} {
+					if !strings.Contains(reply, want) {
+						t.Errorf("websocket=%v: want %q in reply %q", websocket, want, reply)
+					}
+				}
+				if strings.Contains(reply, "marker") {
+					t.Errorf("websocket=%v: reply leaks request content: %q", websocket, reply)
 				}
 			}
 		})
@@ -154,7 +184,7 @@ func TestUpstreamProxyTLSVerification(t *testing.T) {
 			if tc.untrusted {
 				issuer = newCA(t)
 			}
-			trustViaEnv(t, trusted)
+			trustViaEnv(t, tc.env, trusted)
 
 			var hits atomic.Int32
 			corporate := tlsServer(t, issuer, tc.certName, &hits)
@@ -181,5 +211,33 @@ func TestUpstreamProxyTLSVerification(t *testing.T) {
 				t.Errorf("want corporate proxy refused, it got %d requests, reply %q", hits.Load(), reply)
 			}
 		})
+	}
+}
+
+func TestUnreadableCAFileWarnsOnce(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+	empty := filepath.Join(t.TempDir(), "empty.pem")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", missing)
+	t.Setenv("NODE_EXTRA_CA_CERTS", empty)
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	defer func() { os.Stderr = old }()
+	startProxy(t)
+	os.Stderr = old
+	w.Close()
+	out, _ := io.ReadAll(r)
+
+	for _, want := range []string{"SSL_CERT_FILE", missing, "NODE_EXTRA_CA_CERTS", empty} {
+		if n := strings.Count(string(out), want); n != 1 {
+			t.Errorf("want %q once, got %d in %q", want, n, out)
+		}
 	}
 }

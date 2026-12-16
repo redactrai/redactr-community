@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -197,6 +198,11 @@ func New(ca *certgen.CA, find func(string) []Replacement, onRedact func(host str
 		return goproxy.OkConnect, host // plain tunnel — no decryption
 	})
 
+	gp.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
+		ctx.RoundTripper = goproxy.RoundTripperFunc(roundTrip)
+		return req, nil
+	})
+
 	// For every intercepted request: read body → redact → rewrite if needed.
 	gp.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
 		if req.Body == nil {
@@ -292,22 +298,53 @@ const (
 	statusPassthrough = "passthrough"
 )
 
-// upstreamTLSConfig verifies servers against the system roots. Go reads
-// SSL_CERT_FILE itself only on some Unix systems, so add it here for macOS and
-// Windows too.
+// caFileVars name PEM files whose roots are trusted in addition to the system
+// roots. Go reads SSL_CERT_FILE itself only on some Unix systems, and
+// NODE_EXTRA_CA_CERTS never, so both are added here.
+var caFileVars = []string{"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"}
+
+// upstreamTLSConfig verifies servers against the system roots plus the files
+// named by caFileVars. It warns about a named file that adds no certificate.
 func upstreamTLSConfig() *tls.Config {
-	file := os.Getenv("SSL_CERT_FILE")
-	if file == "" {
-		return &tls.Config{} // nil RootCAs means the system roots
-	}
-	roots, err := x509.SystemCertPool()
-	if err != nil {
-		roots = x509.NewCertPool()
-	}
-	if b, err := os.ReadFile(file); err == nil {
-		roots.AppendCertsFromPEM(b)
+	var roots *x509.CertPool // nil means the system roots
+	for _, name := range caFileVars {
+		file := os.Getenv(name)
+		if file == "" {
+			continue
+		}
+		b, err := os.ReadFile(file)
+		if err == nil {
+			if roots == nil {
+				if roots, err = x509.SystemCertPool(); err != nil {
+					roots = x509.NewCertPool()
+				}
+			}
+			if roots.AppendCertsFromPEM(b) {
+				continue
+			}
+		}
+		// Printed at startup, before any tool shares the terminal.
+		fmt.Fprintf(os.Stderr, "redactr: warning: no CA certificate read from %s file %s\n", name, file)
 	}
 	return &tls.Config{RootCAs: roots}
+}
+
+// roundTrip sends an intercepted request upstream. goproxy closes the client
+// connection without a reply on an error, so a certificate failure becomes a 502
+// that names the cause. The message must not include anything from the request:
+// use only the certificate error, never err itself, which can hold the URL.
+func roundTrip(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Response, error) {
+	resp, err := ctx.Proxy.Tr.RoundTrip(req)
+	var certErr *tls.CertificateVerificationError
+	if !errors.As(err, &certErr) {
+		return resp, err
+	}
+	msg := fmt.Sprintf("redactr: cannot verify the TLS certificate of the upstream server or proxy: %v\n"+
+		"If your network uses its own root CA, set SSL_CERT_FILE or NODE_EXTRA_CA_CERTS "+
+		"to its PEM file and restart redactr.\n", certErr.Err)
+	resp = goproxy.NewResponse(req, goproxy.ContentTypeText, http.StatusBadGateway, msg)
+	resp.TransferEncoding = nil
+	return resp, nil
 }
 
 // buildTLSCert converts our certgen.CA into a tls.Certificate that goproxy

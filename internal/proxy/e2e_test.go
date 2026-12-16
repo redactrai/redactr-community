@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/redactrai/redactr-community/internal/certgen"
+	"github.com/redactrai/redactr-community/internal/config"
 	"github.com/redactrai/redactr-community/internal/proxy"
 	"github.com/redactrai/redactr-community/internal/scanner"
 )
@@ -35,6 +37,17 @@ func startProxyIn(t *testing.T, tmp string) (*url.URL, *certgen.CA) {
 	// Redirect HOME so proxy's config/allowlist load from the temp dir, not the
 	// real $HOME. This avoids interference with user's ~/.redactr files.
 	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp) // os.UserHomeDir on Windows
+	// The test upstreams listen on 127.0.0.1: treat them as a provider. Keep an
+	// allow.txt that the caller wrote.
+	if err := os.MkdirAll(config.Dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(config.AllowPath()); os.IsNotExist(err) {
+		if err := os.WriteFile(config.AllowPath(), []byte("127.0.0.1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	ca, err := certgen.LoadOrCreateCA(tmp+"/ca.pem", tmp+"/ca.key")
 	if err != nil {

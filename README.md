@@ -44,6 +44,16 @@ Other commands:
 
 On **Windows or Linux** (or to install manually on macOS), grab a binary for your OS and chip from the **[Releases page](https://github.com/redactrai/redactr-community/releases)** — `.zip` for Windows (x64), `.tar.gz` for Linux (x64/arm64) and macOS. Each release ships SHA-256 checksums.
 
+## Corporate root CAs
+redactr verifies the certificate of each upstream server and `https://` proxy. If your network
+uses its own root CA, set one of these variables to its PEM file before the proxy starts:
+- `NODE_EXTRA_CA_CERTS`: adds the certificates to the system roots.
+- `SSL_CERT_FILE`: adds the certificates to the system roots on macOS and Windows. On Linux, it
+  replaces the default system bundle file, so the file must hold all the roots that you need.
+
+A certificate failure returns `502 Bad Gateway` with the cause. A proxy that already runs keeps
+the variables it started with, so restart it after a change.
+
 ## Privacy
 Your code, traffic, and redacted values **never** leave your machine. The only thing that
 can leave is **opt-in, anonymous** telemetry (off by default): a random session id, app
