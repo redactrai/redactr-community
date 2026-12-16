@@ -16,7 +16,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 
@@ -147,7 +146,9 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 	// per-instance CA. This is a known limitation of the library.
 	goproxy.GoproxyCa = tlsCert
 
-	gp.NonproxyHandler = http.HandlerFunc(identityHandler)
+	// Strict mode refuses what cannot be inspected instead of passing it on.
+	strict := StrictEnv()
+	gp.NonproxyHandler = identityHandler(strict)
 
 	bh := newBodyHandler(find)
 
@@ -166,9 +167,6 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 		}
 		return goproxy.OkConnect, host // plain tunnel — no decryption
 	})
-
-	// Strict mode refuses what cannot be inspected instead of passing it on.
-	strict := os.Getenv("REDACTR_STRICT") == "1"
 
 	// For every intercepted request: read body → redact → rewrite if needed.
 	gp.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {

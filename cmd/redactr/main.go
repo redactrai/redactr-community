@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -126,17 +127,35 @@ func proxyRunning(hostport string) bool {
 	return true
 }
 
+// checkReuse says why a proxy that is already running must not be used, or nil.
+func checkReuse(found, proxyStrict, wantStrict bool) error {
+	switch {
+	case !found:
+		return errors.New("another program (or an older redactr) uses " + proxyHostPort + ".\n" +
+			"         Stop it first. Nothing was started, so no data goes through it.")
+	case wantStrict && !proxyStrict:
+		return errors.New("REDACTR_STRICT=1 is set, but the proxy on " + proxyHostPort + " is not in strict mode.\n" +
+			"         Stop that proxy (for a daemon: redactr disable), then run this command again.")
+	}
+	return nil
+}
+
+// requireReusable exits if the running proxy does not satisfy this command.
+func requireReusable() {
+	found, strict := proxy.Probe(proxyHostPort)
+	if err := checkReuse(found, strict, proxy.StrictEnv()); err != nil {
+		fmt.Fprintln(os.Stderr, "redactr:", err)
+		os.Exit(1)
+	}
+}
+
 // ensureProxy returns the proxy URL, starting an in-process proxy if one isn't
 // already running. The returned stop channel (nil when reusing an existing proxy)
 // must be closed by the caller when done.
 func ensureProxy() (addr string, stop chan struct{}) {
 	addr = "http://" + proxyHostPort
 	if proxyRunning(proxyHostPort) {
-		if !proxy.IsRedactr(proxyHostPort) {
-			fmt.Fprintln(os.Stderr, "redactr: another program (or an older redactr) uses "+proxyHostPort+".")
-			fmt.Fprintln(os.Stderr, "         Stop it first. Nothing was started, so no data goes through it.")
-			os.Exit(1)
-		}
+		requireReusable()
 		fmt.Fprintln(os.Stderr, "redactr: using the proxy already running on "+addr)
 		return addr, nil
 	}
@@ -279,6 +298,7 @@ func runEnable() {
 		fmt.Fprintln(os.Stderr, "daemon start failed:", err)
 		os.Exit(1)
 	}
+	requireReusable() // an older daemon keeps the mode it started with
 	if err := systemproxy.Set("127.0.0.1", 8080, config.ProxyStatePath()); err != nil {
 		fmt.Fprintln(os.Stderr, "system proxy set failed:", err)
 		os.Exit(1)
