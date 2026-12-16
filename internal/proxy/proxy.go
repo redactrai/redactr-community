@@ -94,7 +94,7 @@ func (h *bodyHandler) inspect(header http.Header, body []byte) ([]byte, int, err
 func refuse(req *http.Request, reason error) *http.Response {
 	body, _ := json.Marshal(map[string]any{"error": map[string]string{ // strings always encode
 		"type":    "redactr_blocked",
-		"message": "redactr strict mode blocked this request: " + reason.Error(),
+		"message": "redactr blocked this request: " + reason.Error(),
 	}})
 	return goproxy.NewResponse(req, "application/json", http.StatusForbidden, string(body))
 }
@@ -200,18 +200,22 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 		newBody, n, status := body, 0, statusClean
 		var skipped error // why the request was not inspected
 		websocket := strings.Contains(strings.ToLower(req.Header.Get("Upgrade")), "websocket")
+		// Part of a body must never reach the upstream as the whole of it: a
+		// chunked request has no length that would give it away.
+		if readErr != nil {
+			ctx.UserData = statusBlocked
+			return req, refuse(req, fmt.Errorf("cannot read body: %w", readErr))
+		}
 		switch {
 		case websocket:
 			skipped = errors.New("websocket frames are not inspected")
-		case readErr != nil:
-			skipped = fmt.Errorf("cannot read body: %w", readErr)
 		default:
 			newBody, n, skipped = bh.inspect(req.Header, body)
 		}
 		if skipped != nil {
 			status = statusPassthrough
-			// A websocket upgrade is a GET; any other GET is never refused.
-			if strict && (websocket || req.Method != http.MethodGet) {
+			// A websocket upgrade is a GET; only a GET without a body passes.
+			if strict && (websocket || req.Method != http.MethodGet || len(body) > 0) {
 				ctx.UserData = statusBlocked
 				return req, refuse(req, skipped)
 			}
@@ -225,11 +229,9 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 			return req, nil
 		}
 		req.Body = io.NopCloser(bytes.NewReader(newBody))
-		if readErr == nil { // a partial body keeps its length, so sending it fails
-			req.ContentLength = int64(len(newBody))
-			if onRedact != nil {
-				onRedact(req.Host, n)
-			}
+		req.ContentLength = int64(len(newBody))
+		if onRedact != nil {
+			onRedact(req.Host, n)
 		}
 
 		return req, nil

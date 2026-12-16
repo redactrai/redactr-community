@@ -1,12 +1,16 @@
 package proxy_test
 
 import (
+	"bufio"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -72,6 +76,16 @@ func TestE2E_Strict(t *testing.T) {
 			t.Errorf("%s: X-Redactr-Status %q", name, got)
 		}
 	}
+	for name, header := range map[string]map[string]string{
+		"not json":  nil,
+		"multipart": {"Content-Type": "multipart/form-data; boundary=b"},
+		"encoding":  {"Content-Encoding": "br"},
+	} {
+		resp, _, hit := send(t, http.MethodGet, "password=hunter2hunter2", header)
+		if resp.StatusCode != http.StatusForbidden || hit {
+			t.Errorf("get with a %s body: status %d, upstream hit %v", name, resp.StatusCode, hit)
+		}
+	}
 	w, _ := zstd.NewWriter(nil)
 	for name, c := range map[string]struct {
 		method, body string
@@ -125,6 +139,43 @@ func TestE2E_StrictRefusesTruncatedJSON(t *testing.T) {
 		resp, _, hit := send(t, http.MethodPost, `{"a":1}`+"\n"+tail, nil)
 		if resp.StatusCode != http.StatusForbidden || hit {
 			t.Errorf("%q: status %d, upstream hit %v", tail, resp.StatusCode, hit)
+		}
+	}
+}
+
+// A body that was read in part must not reach the upstream as a whole one.
+func TestE2E_PartialChunkedBodyIsNotForwarded(t *testing.T) {
+	for _, strict := range []string{"", "1"} {
+		t.Setenv("REDACTR_STRICT", strict)
+		proxyURL := startProxy(t)
+		var hit atomic.Bool
+		var got atomic.Value
+		upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			b, err := io.ReadAll(r.Body)
+			got.Store(string(b))
+			hit.Store(err == nil)
+		}))
+		t.Cleanup(upstream.Close)
+		for chunks, whole := range map[string]bool{
+			"7\r\n{\"a\":1}\r\nzz\r\n":    false,
+			"7\r\n{\"a\":1}\r\n0\r\n\r\n": true,
+		} {
+			hit.Store(false)
+			conn, err := net.Dial("tcp", proxyURL.Host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+			fmt.Fprintf(conn, "POST %s/ HTTP/1.1\r\nHost: %s\r\nTransfer-Encoding: chunked\r\n\r\n%s",
+				upstream.URL, strings.TrimPrefix(upstream.URL, "http://"), chunks)
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (resp.StatusCode == http.StatusOK) != whole || hit.Load() != whole {
+				t.Errorf("strict %q, whole %v: status %d, upstream got %v", strict, whole, resp.StatusCode, got.Load())
+			}
+			conn.Close()
 		}
 	}
 }
