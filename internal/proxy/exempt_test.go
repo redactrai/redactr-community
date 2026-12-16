@@ -24,3 +24,19 @@ func TestHandleBody_ExemptNamesDoNotHideSecrets(t *testing.T) {
 		}
 	}
 }
+
+// Opaque provider fields return to the provider byte for byte. Free text under
+// the same name is still scanned.
+func TestHandleBody_OpaqueFields(t *testing.T) {
+	const blob = "EpYBCkYIAxgCKkBnR3vQ9xT2mLq8ZsW4yHc7NfJd1PaUoVb5KeXi6gT0rM+AKz/w=="
+	for _, name := range []string{"encrypted_stdout", "encrypted_content", "encrypted_index", "signature", "thoughtSignature", "thought_signature", "reasoning_opaque"} {
+		body := `{"messages":[{"role":"user","content":[{"type":"x","` + name + `":"` + blob + `"}]}]}`
+		if out := redactBody(t, body); out != body {
+			t.Errorf("%s was rewritten: %s", name, out)
+		}
+		body = strings.Replace(body, blob, "key AKIAIOSFODNN7EXAMPLE", 1)
+		if out := redactBody(t, body); strings.Contains(out, "AKIAIOSFODNN7EXAMPLE") {
+			t.Errorf("%s: free text leaked: %s", name, out)
+		}
+	}
+}

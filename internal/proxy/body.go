@@ -224,10 +224,16 @@ func (r *redactor) arguments(n *node) {
 var structural = map[string]bool{
 	"type": true, "role": true, "id": true, "name": true, "status": true,
 	"tool_use_id": true, "tool_call_id": true, "call_id": true, "file_id": true, "tool_id": true,
-	"caller": true, "server_name": true, "namespace": true, "encrypted_index": true,
-	"cache_control": true, "signature": true, "thoughtSignature": true, "thought_signature": true,
-	"encrypted_content": true, "reasoning_opaque": true,
+	"caller": true, "server_name": true, "namespace": true, "cache_control": true,
 	"container_id": true, "approval_request_id": true, "tool_name": true,
+}
+
+// Ciphertext and signatures of the provider, as its SDKs name them. Any change
+// makes the provider reject the request.
+var opaqueMembers = map[string]bool{
+	"encrypted_content": true, "encrypted_index": true, "encrypted_stdout": true,
+	"signature": true, "thoughtSignature": true, "thought_signature": true,
+	"reasoning_opaque": true,
 }
 
 // Exempt members that are checked for the shape their name promises, so that the
@@ -286,6 +292,13 @@ func (r *redactor) content(n *node) {
 				r.str(kid, "")
 			}
 		case structural[key]:
+		case opaqueMembers[key]:
+			// An encoded blob has no white space; text that does is not one.
+			if kid.str != nil && strings.ContainsAny(*kid.str, " \t\r\n") {
+				r.str(kid, "")
+			} else if kid.str == nil {
+				r.content(kid)
+			}
 		case key == "data" && binary:
 		case key == "result" && n.text("type") == "image_generation_call": // base64
 		case (key == "variables" || key == "attributes" || key == "output") && kid.object:
