@@ -1,6 +1,7 @@
 package filescan
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -57,23 +58,40 @@ func lineBreaks(s string) []int {
 func isLockFile(path string) bool {
 	switch filepath.Base(path) {
 	case "go.sum", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock",
-		"poetry.lock", "composer.lock", "Gemfile.lock":
+		"poetry.lock", "composer.lock", "Gemfile.lock", "npm-shrinkwrap.json",
+		"uv.lock", "Pipfile.lock", "bun.lock", "go.work.sum":
 		return true
 	}
 	return false
 }
 
+// textFile is one file that walk found.
+type textFile struct {
+	path string // under the name the user gave, for reports
+	real string // the file that was read, and so the one to write
+	data []byte
+	mode fs.FileMode
+}
+
 // walk calls fn for every text file under root that is safe to read and rewrite.
 // It skips VCS and dependency folders, symlinks, big files and binary files.
-// The root itself may be a link: the user named it. An error from fn stops the walk.
-func walk(root string, fn func(path string, b []byte, mode fs.FileMode) error) error {
+// The root itself may be a link: the user named it. An error from fn stops the
+// walk; failed is called for each file or folder that cannot be read.
+func walk(root string, fn func(textFile) error, failed func(error)) error {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		real = root // WalkDir deals with a root it cannot read
 	}
+	// Join cleans "link/.." away, which can turn a name into that of another
+	// file. Then the files are reported by their real names.
+	name := root
+	if cleaned, err := filepath.EvalSymlinks(filepath.Clean(root)); err != nil || cleaned != real {
+		name = real
+	}
 	return filepath.WalkDir(real, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil // skip unreadable entries
+			failed(err)
+			return nil
 		}
 		if d.IsDir() {
 			if path != real && skipDir(d.Name()) {
@@ -85,59 +103,72 @@ func walk(root string, fn func(path string, b []byte, mode fs.FileMode) error) e
 			return nil // a symlink could point outside root
 		}
 		info, err := d.Info()
-		if err != nil || info.Size() == 0 || info.Size() > maxFileSize {
+		if err != nil {
+			failed(err)
+			return nil
+		}
+		if info.Size() == 0 || info.Size() > maxFileSize {
 			return nil
 		}
 		b, err := os.ReadFile(path)
-		if err != nil || looksBinary(b) {
+		if err != nil {
+			failed(err)
 			return nil
 		}
-		if rel, err := filepath.Rel(real, path); err == nil {
-			path = filepath.Join(root, rel) // report under the name given
+		if looksBinary(b) {
+			return nil
 		}
-		return fn(path, b, info.Mode())
+		f := textFile{path: path, real: path, data: b, mode: info.Mode()}
+		if rel, err := filepath.Rel(real, path); err == nil {
+			f.path = filepath.Join(name, rel) // report under the name given
+		}
+		return fn(f)
 	})
 }
 
 // Scan walks root (file or dir) and returns all findings. sc is the shared scanner.
 func Scan(root string, sc *scanner.RegexScanner) ([]Finding, error) {
 	var out []Finding
-	err := walk(root, func(path string, b []byte, _ fs.FileMode) error {
-		text := string(b)
+	err := walk(root, func(file textFile) error {
+		text := string(file.data)
 		res, err := sc.Scan(text)
 		if err != nil {
 			return err
 		}
 		breaks := lineBreaks(text)
 		for _, f := range res.Findings {
-			out = append(out, Finding{Path: path, Line: sort.SearchInts(breaks, f.Start) + 1, Label: f.Label})
+			out = append(out, Finding{Path: file.path, Line: sort.SearchInts(breaks, f.Start) + 1, Label: f.Label})
 		}
 		return nil
-	})
+	}, func(error) {}) // the report covers what can be read
 	return out, err
 }
 
 // RedactTree rewrites every file under root that holds a secret. It returns the
 // number of redactions and calls report for each changed file. Lock files stay
-// unchanged; skipped is called for each one that holds a secret. The first
-// error stops the walk.
+// unchanged; skipped is called for each one that holds a secret. A file that
+// cannot be read or written does not stop the walk: the error names each one.
 func RedactTree(root string, sc *scanner.RegexScanner, report, skipped func(path string, n int)) (int, error) {
 	total := 0
-	err := walk(root, func(path string, b []byte, mode fs.FileMode) error {
-		if isLockFile(path) {
-			if n := countSecrets(sc, string(b)); n > 0 {
-				skipped(path, n)
+	var failures []error
+	failed := func(err error) { failures = append(failures, err) }
+	err := walk(root, func(f textFile) error {
+		if isLockFile(f.real) {
+			if n := countSecrets(sc, string(f.data)); n > 0 {
+				skipped(f.path, n)
 			}
 			return nil
 		}
-		n, err := redactBytes(path, b, mode, sc)
-		if err == nil && n > 0 {
+		n, err := redactBytes(f.real, f.data, f.mode, sc)
+		if err != nil {
+			failed(err)
+		} else if n > 0 {
 			total += n
-			report(path, n)
+			report(f.path, n)
 		}
-		return err
-	})
-	return total, err
+		return nil
+	}, failed)
+	return total, errors.Join(append(failures, err)...)
 }
 
 // countSecrets counts the findings in a lock file. It leaves out entropy
@@ -155,7 +186,7 @@ func countSecrets(sc *scanner.RegexScanner, text string) int {
 // RedactFile rewrites path in place with secrets redacted. Returns count redacted.
 // It leaves lock files unchanged; Scan still reports them.
 func RedactFile(path string, sc *scanner.RegexScanner) (int, error) {
-	if isLockFile(path) {
+	if real, err := filepath.EvalSymlinks(path); err == nil && isLockFile(real) || isLockFile(path) {
 		return 0, nil
 	}
 	info, err := os.Stat(path)

@@ -3,6 +3,7 @@ package filescan_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -85,7 +86,8 @@ func TestScanAndRedact_symlinkRoot(t *testing.T) {
 func TestRedactTree_keepsLockFiles(t *testing.T) {
 	const secret = "DB_PASSWORD=sup3rs3cretval123\n"
 	tmp := t.TempDir()
-	locks := []string{"go.sum", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock"}
+	locks := []string{"go.sum", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock",
+		"npm-shrinkwrap.json", "uv.lock", "Pipfile.lock", "bun.lock", "go.work.sum"}
 	for _, name := range locks {
 		if err := os.WriteFile(filepath.Join(tmp, name), []byte(secret), 0o644); err != nil {
 			t.Fatal(err)
@@ -156,6 +158,115 @@ func TestRedactTree_reportsSkippedLockFiles(t *testing.T) {
 	for _, name := range locks {
 		if b, _ := os.ReadFile(filepath.Join(tmp, name)); string(b) != secret {
 			t.Errorf("%s was rewritten: %q", name, b)
+		}
+	}
+}
+
+// "link/.." is the parent of the link's target: the file that was read is the
+// one to write.
+func TestRedactTree_writesTheFileItRead(t *testing.T) {
+	const secret = "DB_PASSWORD=sup3rs3cretval123\n"
+	base, other := t.TempDir(), t.TempDir()
+	mustWrite := func(p, s string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	real, decoy := filepath.Join(other, "proj", ".env"), filepath.Join(base, "proj", ".env")
+	mustWrite(real, secret)
+	mustWrite(decoy, "keep me\n")
+	mustWrite(filepath.Join(other, "sub", "x"), "x")
+	if err := os.Symlink(filepath.Join(other, "sub"), filepath.Join(base, "link")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	sep := string(filepath.Separator)
+	dir := base + sep + "link" + sep + ".." + sep + "proj" // Join would clean it
+	for _, root := range []string{dir, dir + sep + ".env"} {
+		mustWrite(real, secret)
+		n, err := filescan.RedactTree(root, scanner.New(), func(string, int) {}, func(string, int) {})
+		if b, _ := os.ReadFile(real); err != nil || n != 1 || strings.Contains(string(b), "sup3rs3cretval123") {
+			t.Errorf("redact %s: n=%d err=%v %q", root, n, err, b)
+		}
+		mustWrite(real, secret)
+		if n, err = filescan.RedactFile(root, scanner.New()); root != dir && (err != nil || n != 1) {
+			t.Errorf("RedactFile %s: n=%d err=%v", root, n, err)
+		}
+		if b, _ := os.ReadFile(decoy); string(b) != "keep me\n" {
+			t.Errorf("another file was written: %q", b)
+		}
+	}
+}
+
+// One file that cannot be read or written does not stop the others.
+func TestRedactTree_continuesAfterAFailure(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("file modes do not stop this user")
+	}
+	const secret = "DB_PASSWORD=sup3rs3cretval123\n"
+	tmp := t.TempDir()
+	for name, mode := range map[string]os.FileMode{"a.env": 0o400, "b.env": 0o000, "z.env": 0o600} {
+		if err := os.WriteFile(filepath.Join(tmp, name), []byte(secret), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	locked := filepath.Join(tmp, "c")
+	if err := os.Mkdir(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	n, err := filescan.RedactTree(tmp, scanner.New(), func(string, int) {}, func(string, int) {})
+	if n != 1 {
+		t.Errorf("redactions = %d, want 1", n)
+	}
+	for _, name := range []string{"a.env", "b.env", "c"} {
+		if err == nil || !strings.Contains(err.Error(), filepath.Join(tmp, name)) {
+			t.Errorf("error does not name %s: %v", name, err)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(tmp, "z.env")); strings.Contains(string(b), "sup3rs3cretval123") {
+		t.Error("z.env was not redacted")
+	}
+}
+
+// A report names the file that holds the secret, and a link hides no lock file.
+func TestRedactTree_namesAndLinks(t *testing.T) {
+	const secret = "DB_PASSWORD=sup3rs3cretval123\n"
+	base, other := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(other, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".env", "go.sum"} {
+		if err := os.WriteFile(filepath.Join(other, name), []byte(secret), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(other, "sub"), filepath.Join(base, "link")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	lock := filepath.Join(base, "innocent.env")
+	if err := os.Symlink(filepath.Join(other, "go.sum"), lock); err != nil {
+		t.Fatal(err)
+	}
+	found, err := filescan.Scan(base+string(filepath.Separator)+"link"+string(filepath.Separator)+"..", scanner.New())
+	if err != nil || len(found) == 0 {
+		t.Fatal(found, err)
+	}
+	for _, f := range found {
+		if b, err := os.ReadFile(f.Path); err != nil || !strings.Contains(string(b), "sup3rs3cretval123") {
+			t.Errorf("report names %s: %v", f.Path, err)
+		}
+	}
+	for _, redact := range []func() (int, error){
+		func() (int, error) {
+			return filescan.RedactTree(lock, scanner.New(), func(string, int) {}, func(string, int) {})
+		},
+		func() (int, error) { return filescan.RedactFile(lock, scanner.New()) },
+	} {
+		if n, err := redact(); n != 0 || err != nil {
+			t.Errorf("lock file through a link: n=%d err=%v", n, err)
 		}
 	}
 }

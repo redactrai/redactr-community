@@ -441,7 +441,7 @@ func runScan(args []string) {
 			fmt.Fprintln(os.Stderr, "refusing to modify files without --yes (this rewrites files in place). Re-run: redactr scan --redact --yes <path>")
 			os.Exit(2)
 		}
-		total := 0
+		total, failed := 0, false
 		for _, p := range paths {
 			n, err := filescan.RedactTree(p, sc, func(path string, n int) {
 				fmt.Printf("redacted %d in %s\n", n, path)
@@ -451,10 +451,14 @@ func runScan(args []string) {
 			total += n
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "redact error:", err)
-				os.Exit(1)
+				failed = true
 			}
 		}
 		fmt.Printf("done: %d redactions written\n", total)
+		if failed {
+			fmt.Fprintln(os.Stderr, "Some files were NOT redacted. See the errors above.")
+			os.Exit(1)
+		}
 		return
 	}
 	// report-only (default)
