@@ -138,8 +138,9 @@ func TestUpstreamTLSVerification(t *testing.T) {
 					req.Header.Set("Upgrade", "websocket")
 				}
 				resp, err := client.Do(req)
-				status, reply := 0, ""
+				status, reply, stamp := 0, "", ""
 				if err == nil {
+					stamp = resp.Header.Get("X-Redactr-Status")
 					status = resp.StatusCode
 					b, _ := io.ReadAll(resp.Body)
 					reply = string(b)
@@ -149,6 +150,9 @@ func TestUpstreamTLSVerification(t *testing.T) {
 					t.Errorf("websocket=%v: want request to pass, got status %d, err %v", websocket, status, err)
 				}
 				if tc.ok {
+					if !websocket && stamp == "" {
+						t.Error("want X-Redactr-Status on a forwarded request")
+					}
 					continue
 				}
 				// The client trusts only the MITM CA, so a response proves that
@@ -156,6 +160,9 @@ func TestUpstreamTLSVerification(t *testing.T) {
 				if status != http.StatusBadGateway || hits.Load() != 0 {
 					t.Errorf("websocket=%v: want 502, got status %d, err %v, upstream requests %d", websocket, status, err, hits.Load())
 					continue
+				}
+				if stamp != "" {
+					t.Errorf("websocket=%v: want no X-Redactr-Status, got %q", websocket, stamp)
 				}
 				cause := "unknown authority"
 				if tc.certName != "localhost" {

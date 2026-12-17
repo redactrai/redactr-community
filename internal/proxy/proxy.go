@@ -238,7 +238,7 @@ func New(ca *certgen.CA, find func(string) []Replacement, onRedact func(host str
 		return req, nil
 	})
 
-	// Stamp X-Redactr-Status on every response.
+	// Stamp X-Redactr-Status on every response to a forwarded request.
 	gp.OnResponse().DoFunc(func(resp *http.Response, ctx *goproxy.ProxyCtx) *http.Response {
 		if resp != nil {
 			if status, ok := ctx.UserData.(string); ok {
@@ -342,6 +342,7 @@ func roundTrip(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Response, error)
 	msg := fmt.Sprintf("redactr: cannot verify the TLS certificate of the upstream server or proxy: %v\n"+
 		"If your network uses its own root CA, set SSL_CERT_FILE or NODE_EXTRA_CA_CERTS "+
 		"to its PEM file and restart redactr.\n", certErr.Err)
+	ctx.UserData = nil // nothing was sent: no X-Redactr-Status
 	resp = goproxy.NewResponse(req, goproxy.ContentTypeText, http.StatusBadGateway, msg)
 	resp.TransferEncoding = nil
 	return resp, nil
