@@ -161,3 +161,20 @@ func TestWordBuiltPasswords(t *testing.T) {
 		}
 	}
 }
+
+// A digit run then a delimiter that is not / ? # is password text unless it is
+// a port followed by a path or host.
+func TestURLPasswordDelimiters(t *testing.T) {
+	s := New()
+	for in, secret := range map[string]string{
+		"http://admin:2024,secret@localhost:8080/x": "2024,secret",
+		"http://admin:7777;Sup3r@internal-db/x":     "7777;Sup3r",
+		"http://default:1234)abcd@cache:6379":       "1234)abcd",
+		"http://u:8080|Passw0rd@host/x":             "8080|Passw0rd",
+		"http://u:99999,abc@host/x":                 "99999,abc",
+	} {
+		if out, _, _ := s.Redact(in); strings.Contains(out, secret) {
+			t.Errorf("leaked: %q -> %q", in, out)
+		}
+	}
+}

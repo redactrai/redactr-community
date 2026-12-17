@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -61,10 +62,28 @@ func urlPassword(v string) int {
 	if slotRe.MatchString(head) || strings.Trim(v, "*@") == "" {
 		return 0
 	}
-	if rest := strings.TrimLeft(v, "0123456789"); len(rest) < len(v) && rest != "" && strings.IndexByte("/?#'`,;|)<>]}", rest[0]) >= 0 {
+	if rest := strings.TrimLeft(v, "0123456789"); len(rest) < len(v) && rest != "" && portThenDelimiter(v[:len(v)-len(rest)], rest) {
 		return 0
 	}
 	return len(v)
+}
+
+// portThenDelimiter reports digits then rest that read as a port and what ends
+// or follows it in a URL. After "/", "?" or "#" anything goes. After another
+// delimiter the digits must be a valid port, and the text after the delimiter
+// must be a further delimiter or a path, not a word: "2024,secret" is a password.
+func portThenDelimiter(digits, rest string) bool {
+	if strings.IndexByte("/?#", rest[0]) >= 0 {
+		return true
+	}
+	if strings.IndexByte("'`,;|)<>]}", rest[0]) < 0 || len(digits) > 5 {
+		return false
+	}
+	if port, _ := strconv.Atoi(digits); port > 65535 {
+		return false
+	}
+	follow := strings.TrimSuffix(rest[1:], "@")
+	return follow == "" || strings.IndexByte("'\"`,;|)<>]}/ ", follow[0]) >= 0 || strings.Contains(follow, "://")
 }
 
 // groupedIBAN returns the length of the longest run of leading groups that
