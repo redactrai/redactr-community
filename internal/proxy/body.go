@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/redactrai/redactr-community/internal/scanner"
@@ -235,7 +234,9 @@ func (r *redactor) userinfo(n *node) {
 		return
 	}
 	authority := i + 3 + strings.IndexAny(u[i+3:]+"/", "/?#")
-	r.apply(n, slices.DeleteFunc(r.find.CredentialSpans(u), func(sp scanner.Span) bool { return sp.End > authority }))
+	// Scan the authority alone: a later "@" in the path or query would otherwise
+	// stretch the match past it.
+	r.apply(n, r.find.CredentialSpans(u[:authority]))
 }
 
 func (r *redactor) apply(n *node, spans []scanner.Span) {

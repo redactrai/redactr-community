@@ -105,3 +105,25 @@ func TestHandleBody_SignedURLsKeepQuery(t *testing.T) {
 		t.Errorf("userinfo password: %s", out)
 	}
 }
+
+// A later "@" in the path, query or fragment must not hide the userinfo password.
+func TestHandleBody_UserinfoWithLaterAt(t *testing.T) {
+	const pw = "Zq8wXv2LmT"
+	for _, u := range []string{
+		"https://u:" + pw + "@h.com/avatars/@bob/a.png",
+		"https://u:" + pw + "@h.com/a.png?owner=bob@corp.com",
+		"https://user:" + pw + "@registry.example.com/@scope/pkg/-/pkg.tgz",
+		"postgres://u:" + pw + "@h/db",
+	} {
+		in := `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"` + u + `"}}]}]}`
+		out := redactBody(t, in)
+		if strings.Contains(out, pw) {
+			t.Errorf("password kept: %s", out)
+		}
+		if i := strings.IndexAny(u[strings.Index(u, "@"):], "/"); i >= 0 {
+			if tail := u[strings.Index(u, "@")+i:]; !strings.Contains(out, tail) {
+				t.Errorf("path changed: %s", out)
+			}
+		}
+	}
+}
