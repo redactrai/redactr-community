@@ -1,7 +1,6 @@
 package scanner
 
 import (
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -40,8 +39,7 @@ func (s *RegexScanner) CredentialSpans(text string) []Span {
 }
 
 // SpansKeyed is Spans for a value that has a name, such as a member of tool
-// input. The name gives the keyword rules their context, and a name of a
-// credential marks the whole value.
+// input. The name gives the keyword rules their context.
 func (s *RegexScanner) SpansKeyed(key, value string) []Span {
 	spans := s.Spans(value)
 	// Without this gate the joined text would flag "token_type" and "pwd" values.
@@ -53,26 +51,7 @@ func (s *RegexScanner) SpansKeyed(key, value string) []Span {
 			}
 		}
 	}
-	if label := credentialKey(key, value); label != "" {
-		spans = append(spans, Span{Start: 0, End: len(value), Label: label})
-	}
 	return merge(spans)
-}
-
-var credentialKeyRe = regexp.MustCompile(`(?:password|passwd|pwd|passphrase|passcode|secret|token|api_?key|access_?key|private_?key|credential)$`)
-
-// credentialKey returns the label for a value whose whole name says that it is a
-// credential, or "" if it does not.
-func credentialKey(key, value string) string {
-	name := strings.ToLower(camelRe.ReplaceAllString(key, "${1}_${2}"))
-	name = strings.NewReplacer("-", "_", ".", "_").Replace(name)
-	if !credentialKeyRe.MatchString(name) || len(value) < 4 || secretValue(value) == 0 || notSecret(key, value) {
-		return ""
-	}
-	if strings.HasSuffix(name, "password") || strings.HasSuffix(name, "passwd") || strings.HasSuffix(name, "pwd") {
-		return "PASSWORD"
-	}
-	return "ENV-SECRET"
 }
 
 func toSpans(findings []Finding) []Span {

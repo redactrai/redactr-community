@@ -19,7 +19,8 @@ so on) matches it.
 - A password in prose ("the password is ...").
 - Student and registration numbers.
 - A short or low-entropy session or cookie value.
-- Of a quoted password with spaces, only the first word is redacted.
+- Of a password with spaces, only the first word is redacted, also when a member
+  name in tool data marks it.
 - A URL password that starts with a format slot or variable, or that is only `*`.
 
 ## Redacted although it is not a secret

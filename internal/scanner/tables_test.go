@@ -96,8 +96,7 @@ func TestReviewerExamples(t *testing.T) {
 		}
 	}
 	for _, in := range mustKeep {
-		// The EMAIL rule of main takes "git@build" and the like; only it may.
-		if out, _, _ := s.Redact(in); out != in && !strings.Contains(out, "[REDACTED-EMAIL]") {
+		if out, _, _ := s.Redact(in); out != in {
 			t.Errorf("rewritten: %q -> %q", in, out)
 		}
 	}
@@ -105,11 +104,10 @@ func TestReviewerExamples(t *testing.T) {
 
 func TestKeyedValues(t *testing.T) {
 	s := New()
-	for key, value := range map[string]string{
-		"password": "correct horse battery", "clientSecret": "abc def ghi", "token": "correcthorse", "pwd": "hunter2secret",
-	} {
-		if sp := s.SpansKeyed(key, value); len(sp) != 1 || sp[0].End != len(value) {
-			t.Errorf("SpansKeyed(%q, %q) = %v", key, value, sp)
+	// The keyword rules of main: of a value with spaces, only the first word.
+	for value, end := range map[string]int{"correcthorse": 12, "correct horse battery": 7} {
+		if sp := s.SpansKeyed("password", value); len(sp) != 1 || sp[0].End != end {
+			t.Errorf("SpansKeyed(password, %q) = %v", value, sp)
 		}
 	}
 	for key, value := range map[string]string{
