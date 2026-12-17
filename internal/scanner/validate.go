@@ -3,49 +3,15 @@ package scanner
 import (
 	"regexp"
 	"strings"
-	"unicode"
 )
 
-var (
-	// A variable: ${NAME}, a Make $(NAME) or a CI ${{ expression }}.
-	referenceRe = regexp.MustCompile(`\$\{\{\s*[\w.\-]+\s*\}\}|\$\{\w+\}|\$\([A-Z_][A-Z0-9_]*\)|\$[A-Z_][A-Z0-9_]*\b`)
-	// What may stand between references: separators, or a path after one.
-	betweenRefsRe = regexp.MustCompile(`^(?:[:@,;.)}\-]*|(?:/[\w.\-]*)+[,;)}]*)$`)
-	// A slot that code fills in: %s, {name} or ${this.name}.
-	formatSlotRe = regexp.MustCompile(`^(?:%[a-z]|\$?\{[\w.]*\})$`)
-	// The password of a URL.
-	userinfoPassRe = regexp.MustCompile(`://[^/\s:@]*:([^/\s"]*)@`)
-	// ${NAME:-default} and its sisters. The default is a literal in the file.
-	defaultRe = regexp.MustCompile(`^\$\{\w+:?[-=+](.*?)\}?[,;)]*$`)
-	// The start of a command or expression that goes on after a space, so no
-	// literal is in the match: $(cat file), ${{ secrets.X }}, ${NAME:?message}.
-	openRefRe = regexp.MustCompile(`^(?:\$\([\w./\-]+|\$\{\{|\$\{\w+:?\?.*)$`)
-)
-
-// bareReference reports whether v only refers to a value kept elsewhere.
-func bareReference(v string) bool {
-	if openRefRe.MatchString(v) {
-		return true
-	}
-	if m := defaultRe.FindStringSubmatch(v); m != nil {
-		return m[1] == "" || secretValue(m[1]) == 0
-	}
-	loc := referenceRe.FindStringIndex(v)
-	if loc == nil || loc[0] != 0 {
-		return false
-	}
-	for _, rest := range referenceRe.Split(v, -1) {
-		if !betweenRefsRe.MatchString(rest) {
-			return false
-		}
-	}
-	return true
-}
+// A slot or variable that code fills in: %s, {name}, $NAME, ${...} or $(...).
+var slotRe = regexp.MustCompile(`^(?:%[a-z]|\{[\w.]*\}|\$[A-Z_][A-Z0-9_]*|\$[{(].*)$`)
 
 // secretValue rejects values that are clearly not secrets: our own
 // placeholders, variable references and literals.
 func secretValue(v string) int {
-	if strings.HasPrefix(v, placeholderPrefix) || bareReference(v) {
+	if strings.HasPrefix(v, "[REDACTED-") || strings.HasPrefix(v, "${") || strings.HasPrefix(v, "$(") {
 		return 0
 	}
 	switch strings.ToLower(strings.TrimRight(v, ",;.)}")) {
@@ -79,90 +45,26 @@ func notSecret(key, v string) bool {
 	return countKeyRe.MatchString(name) && strings.Trim(v, "0123456789,") == ""
 }
 
-// A next line that is its own assignment or YAML key, not a value. A final "="
-// alone is base64 padding, unless the name is in capitals.
-var nextKeyRe = regexp.MustCompile(`^(?:[\w.\-]+(?::$|=[^=])|[A-Z_][A-Z0-9_]*=$)`)
-
-func notNextLineSecret(key, v string) bool { return nextKeyRe.MatchString(v) || notSecret(key, v) }
-
-// slot reports whether v is filled in by code or kept elsewhere.
-func slot(v string) bool { return formatSlotRe.MatchString(v) || bareReference(v) }
-
-// connectionString rejects a database URL whose password is a slot or reference.
-func connectionString(v string) int {
-	if m := userinfoPassRe.FindStringSubmatch(v); m != nil && slot(m[1]) {
-		return 0
-	}
-	return len(v)
-}
-
 // trimQuote leaves a closing quote out of a match.
 func trimQuote(v string) int { return len(strings.TrimRight(v, "\"'`")) }
 
 // urlPassword rejects "5173/@vite/client" and "8080?from=@a": digits then "/",
 // "?" or "#" are a port and a path or query that contains "@", not a password.
 // The same holds for digits then a delimiter that ends a URL in text or code.
-// A slot or reference before the first "/", "?" or "#" is a port in a template.
+// A slot or variable before the first "/", "?" or "#" is a port in a template.
 func urlPassword(v string) int {
 	head := strings.TrimSuffix(v, "@")
 	if i := strings.IndexAny(head, "/?#"); i >= 0 {
 		head = head[:i]
 	}
-	if bareReference(v) || slot(head) {
+	// "***" is a password that a program already masked.
+	if slotRe.MatchString(head) || strings.Trim(v, "*@") == "" {
 		return 0
 	}
 	if rest := strings.TrimLeft(v, "0123456789"); len(rest) < len(v) && rest != "" && strings.IndexByte("/?#'`,;|)<>]}", rest[0]) >= 0 {
 		return 0
 	}
 	return len(v)
-}
-
-// sessionValue accepts what a session or cookie can be: it has a digit and is
-// no reference, call or name made of words.
-func sessionValue(v string) int {
-	if secretValue(v) == 0 || hasDigit(v) == 0 || strings.ContainsAny(v, "()") || isCodeName(v) {
-		return 0
-	}
-	return len(v)
-}
-
-// isCodeName reports whether v reads as a name in code, as handler2Factory and
-// user_profile_v2 do: most of its letters and digits are letters of words.
-func isCodeName(v string) bool {
-	chars, inWords := 0, 0
-	for _, r := range v {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			chars++
-		}
-	}
-	for _, run := range letterRunRe.FindAllString(v, -1) {
-		if len(run) >= 4 {
-			inWords += len(run)
-		}
-	}
-	return inWords >= 8 && inWords*10 >= chars*7 && pronounceable(v) && englishLike(v)
-}
-
-// spokenPassword accepts "password is X" only when X has a digit or a symbol
-// other than "-", so "case-sensitive" and "URL-encoded" are not passwords.
-func spokenPassword(v string) int {
-	v = strings.TrimRight(v, ".!?):")
-	if len(v) < 4 || strings.HasPrefix(v, placeholderPrefix) {
-		return 0
-	}
-	for _, r := range v {
-		if !unicode.IsLetter(r) && r != '-' {
-			return len(v)
-		}
-	}
-	return 0
-}
-
-func hasDigit(v string) int {
-	if strings.ContainsAny(v, "0123456789") {
-		return len(v)
-	}
-	return 0
 }
 
 // groupedIBAN returns the length of the longest run of leading groups that

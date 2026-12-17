@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -12,11 +13,8 @@ type Span struct {
 	Label      string
 }
 
-// placeholderPrefix starts every placeholder; rules use it to skip our own.
-const placeholderPrefix = "[REDACTED-"
-
 // Placeholder is the text that replaces the span.
-func (s Span) Placeholder() string { return placeholderPrefix + s.Label + "]" }
+func (s Span) Placeholder() string { return "[REDACTED-" + s.Label + "]" }
 
 // Spans returns the regions of text to redact, sorted and non-overlapping.
 func (s *RegexScanner) Spans(text string) []Span {
@@ -27,10 +25,18 @@ func (s *RegexScanner) Spans(text string) []Span {
 	return merge(toSpans(res.Findings))
 }
 
+// Labels of the rules that are precise enough for provider fields such as URLs,
+// where the other rules would rewrite ordinary values.
+var credentialLabels = map[string]bool{
+	"AWS-ACCESS-KEY": true, "AWS-SECRET-KEY": true, "GCP-API-KEY": true, "PRIVATE-KEY": true,
+	"JWT": true, "CONNECTION-STRING": true, "URL-CREDENTIAL": true,
+}
+
 // CredentialSpans is Spans with only the credential rules. It is for values that
 // the provider reads, such as URLs.
 func (s *RegexScanner) CredentialSpans(text string) []Span {
-	return merge(toSpans(s.match(text, func(p compiledPattern) bool { return p.credential })))
+	found := slices.DeleteFunc(s.match(text), func(f Finding) bool { return !credentialLabels[f.Label] })
+	return merge(toSpans(found))
 }
 
 // SpansKeyed is Spans for a value that has a name, such as a member of tool
@@ -38,11 +44,13 @@ func (s *RegexScanner) CredentialSpans(text string) []Span {
 // credential marks the whole value.
 func (s *RegexScanner) SpansKeyed(key, value string) []Span {
 	spans := s.Spans(value)
-	prefix := key + "="
-	joined := prefix + value
-	for _, f := range s.match(joined, func(p compiledPattern) bool { return p.keyed }) {
-		if f.End > len(prefix) {
-			spans = append(spans, Span{Start: max(f.Start-len(prefix), 0), End: f.End - len(prefix), Label: f.Label})
+	// Without this gate the joined text would flag "token_type" and "pwd" values.
+	if secretValue(value) > 0 && !notSecret(key, value) {
+		prefix := key + "="
+		for _, f := range s.match(prefix + value) {
+			if f.Start < len(prefix) && f.End > len(prefix) {
+				spans = append(spans, Span{Start: 0, End: f.End - len(prefix), Label: f.Label})
+			}
 		}
 	}
 	if label := credentialKey(key, value); label != "" {
@@ -51,18 +59,13 @@ func (s *RegexScanner) SpansKeyed(key, value string) []Span {
 	return merge(spans)
 }
 
-var credentialKeyRe = regexp.MustCompile(`(?:password|passwd|pwd|passphrase|passcode|_pass|secret|token|api_?key|access_?key|private_?key|credential)$`)
-
-var sessionKeyRe = regexp.MustCompile(`(?i)` + sessionName + `$`)
+var credentialKeyRe = regexp.MustCompile(`(?:password|passwd|pwd|passphrase|passcode|secret|token|api_?key|access_?key|private_?key|credential)$`)
 
 // credentialKey returns the label for a value whose whole name says that it is a
 // credential, or "" if it does not.
 func credentialKey(key, value string) string {
 	name := strings.ToLower(camelRe.ReplaceAllString(key, "${1}_${2}"))
 	name = strings.NewReplacer("-", "_", ".", "_").Replace(name)
-	if sessionKeyRe.MatchString(name) && len(value) >= 4 && sessionValue(value) > 0 {
-		return "SESSION"
-	}
 	if !credentialKeyRe.MatchString(name) || len(value) < 4 || secretValue(value) == 0 || notSecret(key, value) {
 		return ""
 	}
@@ -81,7 +84,7 @@ func toSpans(findings []Finding) []Span {
 }
 
 // merge sorts spans and joins overlapping ones into their union, so no part of a
-// match survives. The label of the widest span wins.
+// match survives. A specific label wins over a catch-all one, then the widest span.
 func merge(spans []Span) []Span {
 	sort.SliceStable(spans, func(i, j int) bool {
 		if spans[i].Start != spans[j].Start {
@@ -96,7 +99,8 @@ func merge(spans []Span) []Span {
 			if sp.End > out[n-1].End {
 				out[n-1].End = sp.End
 			}
-			if w := sp.End - sp.Start; w > widest {
+			w, was, is := sp.End-sp.Start, generic[out[n-1].Label], generic[sp.Label]
+			if was && !is || was == is && w > widest {
 				widest, out[n-1].Label = w, sp.Label
 			}
 			continue

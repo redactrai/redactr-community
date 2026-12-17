@@ -4,7 +4,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strings"
 )
 
 // PatternDef pairs a human-readable label with a regex pattern string.
@@ -14,20 +13,9 @@ type PatternDef struct {
 	// Accept, if set, returns how many leading bytes of the match are sensitive
 	// (0 rejects the match). Go's regexp has no lookahead, so checks live here.
 	Accept func(string) int
-	// Literal, if set, is text that every match contains. A text without it is
-	// not searched. A rule that ignores case must not use letters here.
-	Literal string
-	// Skip, if set, rejects a match by the text before the value (the key name).
-	Skip func(key, value string) bool
-	// Keyed marks a rule that needs a keyword before the value.
-	Keyed bool
-	// Credential marks a rule that is precise enough for provider fields such as
-	// URLs, where the other rules would rewrite ordinary values.
-	Credential bool
 }
 
-// A named group "v" in a pattern limits the finding to the secret value, so the
-// key name and the surrounding quotes survive redaction.
+// A named group "v" in a pattern limits the finding to the secret value.
 const valueGroup = "v"
 
 // compiledPattern is a PatternDef with its regexp pre-compiled.
@@ -36,10 +24,6 @@ type compiledPattern struct {
 	re     *regexp.Regexp
 	group  int
 	accept func(string) int
-	skip   func(key, value string) bool
-
-	keyed, credential bool
-	literal           string
 }
 
 // RegexScanner detects sensitive data using regex patterns and a heuristic Shannon-entropy
@@ -56,11 +40,7 @@ func New() *RegexScanner {
 	for _, p := range defs {
 		// A rule that does not compile must fail loudly, never silently vanish.
 		re := regexp.MustCompile(p.Pattern)
-		group := re.SubexpIndex(valueGroup)
-		if group < 0 {
-			group = 0
-		}
-		compiled = append(compiled, compiledPattern{name: p.Name, re: re, group: group, accept: p.Accept, skip: p.Skip, keyed: p.Keyed, credential: p.Credential, literal: p.Literal})
+		compiled = append(compiled, compiledPattern{name: p.Name, re: re, group: max(re.SubexpIndex(valueGroup), 0), accept: p.Accept})
 	}
 	return &RegexScanner{patterns: compiled}
 }
@@ -82,20 +62,10 @@ const urlUserStop = `\s/:@"?#'(),<>\[\]` + "`"
 // A URL password. It never holds "://", so it cannot reach into a later URL.
 const urlPass = `(?:[^\s":]|:+(?:/:+)*(?:[^\s":/]|/[^\s":/]))*(?::+(?:/:+)*/?)?`
 
-// A value on the line after its key: it ends its line, so "return x" is not one.
-const nextLineValue = `[ \t]*\r?\n\s*["']?(?P<v>[^\s'"]{4,})["']?[,;)}]*[ \t]*(?:#[^\r\n]*)?\r?$`
-
-const passwordKey = `(?:password|passwd|pwd|_pass\b)`
-const envKey = `\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*`
-
-// Names whose value lets its holder in as a logged-in user.
-// The name starts a word (not "assess" or "possession") or a camelCase part.
-const sessionName = `(?:(?:\b|_)(?:php|j)?(?:sess(?:ion)?(?:[_-]?id)?|sid|cookie)|(?-i:Sess(?:ion)?(?:I[Dd])?|Cookie)|[cx]srf(?:[_-]?(?:id|token))?)`
-
 // DefaultPatterns returns the ~30 built-in regex pattern definitions.
 func DefaultPatterns() []PatternDef {
 	return []PatternDef{
-		{Name: "EMAIL", Pattern: `[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`, Literal: "@"},
+		{Name: "EMAIL", Pattern: `[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`},
 
 		// SSN: require separators (dashes or spaces) — bare 9-digit numbers cause massive FPs
 		{Name: "SSN", Pattern: `\b\d{3}-\d{2}-\d{4}\b`},
@@ -104,55 +74,49 @@ func DefaultPatterns() []PatternDef {
 		{Name: "CREDIT-CARD", Pattern: `\b\d{4}[\s\-]\d{4}[\s\-]\d{4}[\s\-]\d{4}\b`},
 
 		// Phone: require parens, separators, or + prefix — bare digit runs match financial refs
-		{Name: "PHONE", Pattern: `\(\d{3}\)[\s.\-]?\d{3}[\s.\-]?\d{4}`, Literal: "("},
+		{Name: "PHONE", Pattern: `\(\d{3}\)[\s.\-]?\d{3}[\s.\-]?\d{4}`},
 		{Name: "PHONE", Pattern: `\b\d{3}[\-\.]\d{3}[\-\.]\d{4}\b`},
-		{Name: "PHONE", Pattern: `\+\d{1,4}[\s\-.]?\(?\d{1,5}\)?[\s\-.]?\d{2,5}[\s\-.]?\d{2,5}[\s\-.]?\d{0,5}`, Literal: "+"},
+		{Name: "PHONE", Pattern: `\+\d{1,4}[\s\-.]?\(?\d{1,5}\)?[\s\-.]?\d{2,5}[\s\-.]?\d{2,5}[\s\-.]?\d{0,5}`},
 		{Name: "PHONE", Pattern: `\b0\d{2,4}[\s.\-]\d{3,8}[\s.\-]?\d{0,6}\b`},
 		{Name: "PHONE", Pattern: `\b00\d{2,4}[\s.\-]\d{2,5}[\s\-.]?\d{3,5}[\s\-.]?\d{0,5}\b`},
 
-		{Name: "AWS-ACCESS-KEY", Pattern: `AKIA[0-9A-Z]{16}`, Credential: true, Literal: "AKIA"},
-		{Name: "AWS-SECRET-KEY", Pattern: `(?i)aws_secret_access_key["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=]{40})`, Keyed: true, Credential: true},
-		{Name: "GCP-API-KEY", Pattern: `AIza[0-9A-Za-z\-_]{35}`, Credential: true, Literal: "AIza"},
+		{Name: "AWS-ACCESS-KEY", Pattern: `AKIA[0-9A-Z]{16}`},
+		{Name: "AWS-SECRET-KEY", Pattern: `(?i)aws_secret_access_key\s*[=:]\s*[A-Za-z0-9/+=]{40}`},
+		{Name: "GCP-API-KEY", Pattern: `AIza[0-9A-Za-z\-_]{35}`},
 		// Any key type, BEGIN to END.
-		{Name: "PRIVATE-KEY", Pattern: `(?s)` + keyHeader + `.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`, Credential: true, Literal: "-----BEGIN"},
+		{Name: "PRIVATE-KEY", Pattern: `(?s)` + keyHeader + `.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`},
 		// A truncated block (no END line): only PEM header lines and base64 lines
 		// belong to it, so code that merely quotes the header keeps its text.
-		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote, Credential: true, Literal: "-----BEGIN"},
-		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`, Credential: true, Literal: "eyJ"},
-		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb|postgres(?:ql)?|mysql|rediss?|amqps?)(?:\+[a-z0-9_]+)?://(?:[^\s"]*@)?[^\s"<>]+`, Accept: connectionString, Credential: true, Literal: "://"},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^` + urlUserStop + `]+:(?P<v>` + urlPass + `)@`, Accept: urlPassword, Credential: true, Literal: "@"},
-		// Any other scheme: no "/" in the password, so a path with "@" is not one.
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)[a-z][a-z0-9+.\-]*://[^` + urlUserStop + `]*:(?P<v>[^\s"/]+)@`, Accept: urlPassword, Credential: true, Literal: "@"},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^` + urlUserStop + `]{12,})@`, Credential: true, Literal: "@"},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`, Credential: true, Literal: "="},
-		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:][ \t]*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
-		{Name: "GENERIC-SECRET", Pattern: `(?i)` + passwordKey + `["']?\s*[=:][ \t]*["']?(?P<v>[^\s'"]{4,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
-		// No quote after the key, so `case "pwd":` does not take the next line.
-		{Name: "GENERIC-SECRET", Pattern: `(?im)` + passwordKey + `\s*[=:]` + nextLineValue, Accept: secretValue, Skip: notNextLineSecret, Keyed: true},
+		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote},
+		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`},
+		{Name: "CONNECTION-STRING", Pattern: `(?i)(mongodb|postgres|mysql|redis|amqp):\/\/[^\s]+`},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^` + urlUserStop + `]+:(?P<v>` + urlPass + `)@`, Accept: urlPassword},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^` + urlUserStop + `]{12,})@`},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`},
+		{Name: "GENERIC-SECRET", Pattern: `(?i)(password|secret|token|api_key|apikey)\s*[=:]\s*['"]?[A-Za-z0-9/+=\-_]{8,}['"]?`},
+		{Name: "GENERIC-SECRET", Pattern: `(?i)(password|passwd|pwd)\s*[=:]\s*['"]?[^\s'"]{4,}['"]?`},
 		// .env-style assignments where the KEY name signals a secret, including
 		// prefixes/suffixes (DATABASE_PASSWORD, STRIPE_API_KEY, *_ACCESS_KEY,
 		// CLIENT_SECRET, *_TOKEN). Redacts the whole KEY=value so the AI never
 		// sees the value when a tool reads your .env/credentials files.
-		{Name: "ENV-SECRET", Pattern: `(?i)` + envKey + `["']?\s*[=:][ \t]*["']?(?P<v>[^\s'"]{6,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
-		{Name: "ENV-SECRET", Pattern: `(?im)` + envKey + `["']?\s*[=:]` + nextLineValue, Accept: secretValue, Skip: notNextLineSecret, Keyed: true},
-		{Name: "SESSION", Pattern: `(?i)` + sessionName + `["']?[ \t]*[=:][ \t]*["']?(?P<v>[^\s'",;&\[\]{}<>]{8,})`, Accept: sessionValue, Keyed: true},
+		{Name: "ENV-SECRET", Pattern: `(?i)\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*\s*[=:]\s*['"]?[^\s'"]{6,}['"]?`},
 		{Name: "IP-ADDRESS", Pattern: `\b(?:\d{1,3}\.){3}\d{1,3}\b`},
 		// IPv6: full form only (8 groups) — shortened forms match random hex
 		{Name: "IPV6-ADDRESS", Pattern: `\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){7}\b`},
 		{Name: "IPV6-ADDRESS", Pattern: `\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){2,7}::[0-9a-fA-F:]*\b`},
 
 		// Passport: require keyword context to avoid matching format codes
-		{Name: "PASSPORT", Pattern: `(?i)(?:passport|travel\s+doc(?:ument)?)\s*(?:no|number|#|:)\s*[A-Z]{0,2}\d{6,9}\b`, Keyed: true},
+		{Name: "PASSPORT", Pattern: `(?i)(?:passport|travel\s+doc(?:ument)?)\s*(?:no|number|#|:)\s*[A-Z]{0,2}\d{6,9}\b`},
 
 		// Driver license: require keyword context — bare alpha+digit combos match currency amounts
-		{Name: "DRIVER-LICENSE", Pattern: `(?i)(?:driver'?s?\s*(?:license|licence|lic)|DL|DMV)\s*(?:no|number|#|:)\s*[A-Z0-9][\-.]?[A-Z0-9]{5,12}\b`, Keyed: true},
+		{Name: "DRIVER-LICENSE", Pattern: `(?i)(?:driver'?s?\s*(?:license|licence|lic)|DL|DMV)\s*(?:no|number|#|:)\s*[A-Z0-9][\-.]?[A-Z0-9]{5,12}\b`},
 
 		// IBAN: compact form, then the printed form in groups of four (checksum required).
 		{Name: "IBAN", Pattern: `\b[A-Z]{2}\d{2}[A-Z0-9]{4}\d{7}[A-Z0-9]{0,16}\b`},
 		{Name: "IBAN", Pattern: `\b[A-Z]{2}\d{2}(?: [A-Z0-9]{4}){2,7}(?: [A-Z0-9]{1,4})?`, Accept: groupedIBAN},
 
 		// Dutch citizen service number: keyword context plus the 11-test.
-		{Name: "BSN", Pattern: `(?i)\b(?:bsn|burgerservicenummer|sofi-?nummer)\b(?:\s+(?:is|number|nummer|nr\.?))?["']?\s*[:=#]?\s*["']?(?P<v>\d{4}[. ]?\d{2}[. ]?\d{3})\b`, Accept: validBSN, Keyed: true},
+		{Name: "BSN", Pattern: `(?i)\b(?:bsn|burgerservicenummer|sofi-?nummer)\b(?:\s+(?:is|number|nummer|nr\.?))?["']?\s*[:=#]?\s*["']?(?P<v>\d{4}[. ]?\d{2}[. ]?\d{3})\b`, Accept: validBSN},
 
 		// MAC address (colon, dash, or space separated)
 		{Name: "MAC-ADDRESS", Pattern: `\b[0-9a-fA-F]{2}[:\-\s][0-9a-fA-F]{2}[:\-\s][0-9a-fA-F]{2}[:\-\s][0-9a-fA-F]{2}[:\-\s][0-9a-fA-F]{2}[:\-\s][0-9a-fA-F]{2}\b`},
@@ -163,36 +127,24 @@ func DefaultPatterns() []PatternDef {
 		// Credit card without separators: 13-19 digits (Visa starts 4, MC starts 5, Amex 34/37)
 		{Name: "CREDIT-CARD", Pattern: `\b(?:4\d{12}(?:\d{3})?|5[1-5]\d{14}|3[47]\d{13}|6(?:011|5\d{2})\d{12})\b`},
 
-		// Password: require non-common-word value after keyword
-		{Name: "PASSWORD", Pattern: `(?i)\b(?:password|passwd|pwd|passcode|wachtwoord)\s+(?:is|was)\s+["']?(?P<v>[^\s,;"']{4,40})`, Accept: spokenPassword, Keyed: true},
-
 		// Credit card expiration dates
-		{Name: "CC-EXPIRY", Pattern: `\b(?:0[1-9]|1[0-2])\/(?:2[0-9]|3[0-9])\b`, Literal: "/"},
+		{Name: "CC-EXPIRY", Pattern: `\b(?:0[1-9]|1[0-2])\/(?:2[0-9]|3[0-9])\b`},
 
 		// US bank routing / account numbers with keyword context
-		{Name: "BANK-ACCOUNT", Pattern: `(?i)(?:account|acct|routing)\s*(?:no|number|num|#|:)\s*[A-Z]{0,4}\d{6,18}\b`, Keyed: true},
+		{Name: "BANK-ACCOUNT", Pattern: `(?i)(?:account|acct|routing)\s*(?:no|number|num|#|:)\s*[A-Z]{0,4}\d{6,18}\b`},
 
 		// Insurance/health plan numbers with keyword context
-		{Name: "INSURANCE-ID", Pattern: `(?i)(?:insurance|policy|health\s*plan|member)\s*(?:no|number|id|#|:)\s*[A-Z]{0,3}\d{6,12}\b`, Keyed: true},
-
-		// Student/registration IDs with keyword context — require at least one digit in the value
-		{Name: "REGISTRATION-ID", Pattern: `(?i)\b(?:(?:student|registration|enrollment)\s*(?:no|number|id|#|:)|reg\s*(?:no|number|id|#))\s*[:#]?\s*(?P<v>[A-Z0-9\-]{5,15})\b`, Accept: hasDigit, Keyed: true},
+		{Name: "INSURANCE-ID", Pattern: `(?i)(?:insurance|policy|health\s*plan|member)\s*(?:no|number|id|#|:)\s*[A-Z]{0,3}\d{6,12}\b`},
 	}
 }
 
-// match runs the selected regex rules over text.
-func (s *RegexScanner) match(text string, use func(compiledPattern) bool) []Finding {
+// match runs the regex rules over text.
+func (s *RegexScanner) match(text string) []Finding {
 	var findings []Finding
 	for _, p := range s.patterns {
-		if !use(p) || !strings.Contains(text, p.literal) {
-			continue
-		}
 		for _, idx := range p.re.FindAllStringSubmatchIndex(text, -1) {
 			m := [2]int{idx[2*p.group], idx[2*p.group+1]}
 			if m[0] < 0 {
-				continue
-			}
-			if p.skip != nil && p.skip(text[idx[0]:m[0]], text[m[0]:m[1]]) {
 				continue
 			}
 			if p.accept != nil {
@@ -214,11 +166,14 @@ func (s *RegexScanner) match(text string, use func(compiledPattern) bool) []Find
 	return findings
 }
 
+// Labels of the catch-all rules.
+var generic = map[string]bool{"ENV-SECRET": true, "GENERIC-SECRET": true}
+
 // Scan detects all sensitive findings in text and returns a ScanResult.
 // It runs all regex patterns first, then appends entropy findings that do not
 // overlap any regex finding (byte ranges [Start,End) intersect).
 func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
-	findings := s.match(text, func(compiledPattern) bool { return true })
+	findings := s.match(text)
 
 	// Append entropy findings that do not overlap any regex finding. Entropy
 	// tokens never overlap each other, so only the regex findings count.
@@ -232,7 +187,6 @@ func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
 	// A catch-all finding is dropped only when a specific one covers all of it,
 	// so e.g. AWS_ACCESS_KEY_ID=AKIA... keeps the precise AWS-ACCESS-KEY label.
 	// A wider catch-all stays: dropping it would leak the rest of the value.
-	generic := map[string]bool{"ENV-SECRET": true, "GENERIC-SECRET": true}
 	specific := indexIntervals(slices.DeleteFunc(slices.Clone(findings), func(f Finding) bool { return generic[f.Label] }))
 	var kept []Finding
 	for _, fd := range findings {

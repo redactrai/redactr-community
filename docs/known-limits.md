@@ -2,31 +2,44 @@
 
 These cases are known and deliberate. Do not rely on `redactr` for them.
 
+The keyword rules are the same as in the previous release. Extensions of them
+caused too many false positives and were removed.
+
 ## Not detected
 
-- Passwords in `.netrc` files (`machine ... password ...`, `default ... password ...`).
-- Passwords given to `curl -u` or `curl --user`.
-- Of a multi-word quoted password, only the first word is redacted.
-- A quoted password with a quote character among its first characters
-  (`"it's-..."`) can be missed.
-- A password with `/` in a URL that is not `http`, `https` or a database URL.
-- A session value on the line after its key.
-- A password on the line after its key when other text follows it on that line,
-  or when the key is a quoted `pwd` or `*_pass` name.
-- A spoken password ("the password is ...") made of letters and hyphens only.
-- A URL password that starts with a format slot or variable and a `/`, `?` or `#`.
+A value in this list is still redacted if another rule (e-mail, high entropy and
+so on) matches it.
+
+- A quoted key, as in JSON or YAML: `"password": "..."`. In the tool input and
+  output that the proxy reads, the member name is used and the value is redacted.
+- Keys that end in `_PASS`, such as `DB_PASS=...`.
+- Database URLs with the schemes `postgresql`, `mongodb+srv`, `rediss`, `amqps`
+  or `scheme+driver`, and passwords in URLs that are not `http` or `https`.
+- Passwords in `.netrc` files, and passwords given to `curl -u` or `--user`.
+- A password in prose ("the password is ...").
+- Student and registration numbers.
+- A short or low-entropy session or cookie value.
+- Of a quoted password with spaces, only the first word is redacted.
+- A URL password that starts with a format slot or variable, or that is only `*`.
 
 ## Redacted although it is not a secret
 
 `redactr scan --redact` rewrites these, so review the diff afterwards.
 
-- Code such as `password = os.getenv(...)`.
-- A closing quote with no space after the comma, such as
-  `ask("Password:",default="x")`.
-- A database URL with no password, or with a placeholder word (`changeme`) as
-  the password. The whole URL is redacted.
+- References and code, such as `password=${DB_PASSWORD}` or `os.getenv(...)`.
+- Counts and types, such as `max_tokens: 128000` or `token_type=Bearer_token`.
+- A shell working directory, such as `PWD=/home/a`.
+- An empty assignment takes the next line: `DB_PASSWORD=` then `DB_HOST=db`.
 
 ## Redacted too much
 
-- A database connection-string match can swallow a trailing quote or
-  parenthesis.
+- A keyword match includes the key name, not only the value.
+- A database connection-string match runs to the next white space.
+
+## Proxy
+
+- The proxy does not scan `encrypted_*`, `signature`, `*Signature`,
+  `*_signature` and `reasoning_opaque` string members: a change makes the
+  provider reject the request.
+- Many HTTP clients (Go's `net/http` for one) never send `localhost` or loopback
+  addresses to a proxy, also after `redactr allow localhost`.

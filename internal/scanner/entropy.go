@@ -67,7 +67,7 @@ func entropyFindings(text string) []Finding {
 			if start != -1 {
 				end := i
 				token := text[start:end]
-				if isHighEntropy([]byte(token)) && !isChecksum(text, start, end) && !looksLikeCode(text, start, end) {
+				if isHighEntropy([]byte(token)) && !looksLikeCode(text, start, end) {
 					findings = append(findings, Finding{
 						Label:      "HIGH-ENTROPY",
 						Value:      token,
@@ -82,29 +82,6 @@ func entropyFindings(text string) []Finding {
 	}
 
 	return findings
-}
-
-var (
-	// A Go pseudo-version, and a subresource integrity value.
-	checksumRe = regexp.MustCompile(`^(?:v\d+\.\d+\.\d+-(?:[0-9A-Za-z.\-]+\.)?\d{14}-[0-9a-f]{12}(?:\+incompatible)?|(?:integrity=)?(?:sha256-[A-Za-z0-9+/]{43}=|sha384-[A-Za-z0-9+/]{64}|sha512-[A-Za-z0-9+/]{86}==))$`)
-	digestRe   = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	commitRe   = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	usesRe     = regexp.MustCompile(`^[ \t]*(?:-[ \t]+)?uses:[ \t]*["']?[\w.\-]+/[\w./\-]+@$`)
-)
-
-// isChecksum reports public checksums in their exact shapes: a pseudo-version,
-// an integrity value, an image digest and the commit that pins a GitHub action.
-func isChecksum(text string, start, end int) bool {
-	token, before := text[start:end], text[:start]
-	switch {
-	case checksumRe.MatchString(token):
-		return true
-	case digestRe.MatchString(token):
-		return strings.HasSuffix(before, "@sha256:")
-	case commitRe.MatchString(token):
-		return usesRe.MatchString(before[strings.LastIndexByte(before, '\n')+1:])
-	}
-	return false
 }
 
 // isHighEntropy returns true when the token meets all entropy heuristic criteria.
@@ -166,38 +143,25 @@ var (
 	secretWordRe = regexp.MustCompile(`(?i)(?:key|token|secret)s?$`)
 	// A word that names a login: what follows it lets its holder in.
 	loginWordRe = regexp.MustCompile(`(?i)^(?:(?:php|j)?sess(?:ion)?(?:id)?s?|cookies?|sid|csrf|xsrf|auth)$`)
-	// A cookie header: every value on its line is a login.
-	cookieHeaderRe = regexp.MustCompile(`(?i)cookie["']?\s*:`)
 )
-
-// Identifier words that name a kind of object, so a login word earlier on the
-// line does not matter. A bare "id" can belong to a session.
-var strongIdentifierWords = map[string]bool{
-	"commit": true, "commits": true, "sha": true, "rev": true, "merge": true, "merged": true,
-	"head": true, "parent": true, "request": true, "trace": true, "message": true, "build": true,
-}
 
 // Words that, directly before a hex ID or UUID, show that it is an identifier.
 var identifierWords = map[string]bool{
 	"commit": true, "commits": true, "sha": true, "rev": true, "merge": true, "merged": true,
-	"head": true, "parent": true, "request": true, "trace": true,
-	"message": true, "build": true, "id": true,
+	"head": true, "parent": true, "request": true, "trace": true, "message": true, "build": true, "id": true,
 }
 
 const (
-	contextLen       = 40 // bytes on each side of an ID that can name it
-	minIdentifierLen = 36 // a UUID; a commit ID is longer
-	maxWordLen       = 30
-	maxConsonants    = 6  // "strengths" has five in a row
-	longPiece        = 16 // a piece this long must also read as English
+	contextLen    = 40  // bytes on each side of an ID that can name it
+	loginLen      = 200 // bytes before an ID that can name a login
+	maxWordLen    = 30
+	longPiece     = 16 // a piece this long must also read as English
+	maxConsonants = 6  // "strengths" has five in a row
 )
 
 // identifierContext reports whether text[start:end] is named as an identifier:
-// an identifier word stands directly before it, no key, token or secret is near
-// it on the line, its key names no login, and it is not in a cookie header. A
-// login word earlier on the line also disqualifies it, unless the identifier
-// word is a strong one.
-// Without that, a hex string or UUID can be a credential.
+// an identifier word stands directly before it, and no key, token or secret is
+// near it on the line, and no session or cookie is named before it. Without that, a hex string or UUID can be an API key.
 func identifierContext(text string, start, end int) bool {
 	before := text[max(start-contextLen, 0):start]
 	before = before[strings.LastIndexByte(before, '\n')+1:]
@@ -209,37 +173,22 @@ func identifierContext(text string, start, end int) bool {
 			return false
 		}
 	}
-	if cookieHeaderRe.MatchString(before) {
+	line := text[max(start-loginLen, 0):start]
+	line = line[strings.LastIndexByte(line, '\n')+1:]
+	if slices.ContainsFunc(letterRunRe.FindAllString(line, -1), loginWordRe.MatchString) {
 		return false
 	}
 	lead := strings.TrimRight(before, " \t\"'`:=#/([{<")
-	key := lead[len(strings.TrimRightFunc(lead, isKeyRune)):]
-	for _, w := range letterRunRe.FindAllString(key, -1) { // splits sessionId
-		if loginWordRe.MatchString(w) {
-			return false
-		}
-	}
 	if strings.HasSuffix(lead, "HEAD is now at") { // git checkout and reset
 		return true
 	}
 	last := lead[len(strings.TrimRightFunc(lead, isASCIILetter)):]
 	words := letterRunRe.FindAllString(last, -1) // splits sessionId
-	if len(words) == 0 {
-		return false
-	}
-	word := strings.ToLower(words[len(words)-1])
-	if strongIdentifierWords[word] {
-		return true
-	}
-	return identifierWords[word] && !slices.ContainsFunc(letterRunRe.FindAllString(before, -1), loginWordRe.MatchString)
+	return len(words) > 0 && identifierWords[strings.ToLower(words[len(words)-1])]
 }
 
 func isASCIILetter(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
-}
-
-func isKeyRune(r rune) bool {
-	return isASCIILetter(r) || (r >= '0' && r <= '9') || strings.ContainsRune("_.-", r)
 }
 
 // pronounceable reports whether the letters of piece can be words. Random
@@ -265,24 +214,15 @@ func pronounceable(piece string) bool {
 // word or a named identifier, as in a file path or a function name. Random
 // secrets fail this on at least one piece.
 func looksLikeCode(text string, start, end int) bool {
-	rest := text[start:end]
-	if len(rest) >= minIdentifierLen {
-		b := []byte(rest)
-		for _, m := range identifierRe.FindAllStringIndex(rest, -1) {
-			if identifierContext(text, start+m[0], start+m[1]) {
-				for i := m[0]; i < m[1]; i++ {
-					b[i] = '/' // a separator: nothing left to check
-				}
+	rest := []byte(text[start:end])
+	for _, m := range identifierRe.FindAllStringIndex(text[start:end], -1) {
+		if identifierContext(text, start+m[0], start+m[1]) {
+			for i := m[0]; i < m[1]; i++ {
+				rest[i] = '/' // a separator: nothing left to check
 			}
 		}
-		rest = string(b)
 	}
-	return allCodePieces(rest)
-}
-
-// allCodePieces reports whether every piece of a path or name is made of words.
-func allCodePieces(s string) bool {
-	for piece := range strings.FieldsFuncSeq(s, func(r rune) bool { return strings.ContainsRune("/._-=+", r) }) {
+	for _, piece := range strings.FieldsFunc(string(rest), func(r rune) bool { return strings.ContainsRune("/._-=+", r) }) {
 		if !wordRe.MatchString(piece) || !pronounceable(piece) {
 			return false
 		}

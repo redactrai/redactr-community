@@ -32,6 +32,15 @@ func TestProxyEnv_keepsInheritedNoProxy(t *testing.T) {
 	}
 }
 
+// An allow-listed loopback name must go through the proxy.
+func TestProxyEnv_allowedLoopbackIsNotExempt(t *testing.T) {
+	allow := proxy.NewAllowlist(append([]string{"localhost"}, proxy.DefaultAllowHosts...))
+	env := ProxyEnv("a", "c", []string{"NO_PROXY=localhost"}, allow)
+	if want := "NO_PROXY=127.0.0.1,::1"; !slices.Contains(env, want) {
+		t.Errorf("want %s; got %v", want, env)
+	}
+}
+
 func TestProxyEnv(t *testing.T) {
 	env := ProxyEnv("http://127.0.0.1:8080", "/home/u/.redactr-community/ca.pem", nil, proxy.NewAllowlist(proxy.DefaultAllowHosts))
 	joined := strings.Join(env, "\n")

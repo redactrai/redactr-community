@@ -15,8 +15,8 @@ func TestEnvSecrets(t *testing.T) {
 		"STRIPE_API_KEY=sk_live_abc123def456ghi789",
 		"GITHUB_ACCESS_KEY=ghp_aaaaaaaaaaaaaaaaaaaa",
 		"MY_CLIENT_SECRET=zzzzzzzzzzzz",
-		"PUBLIC_URL=https://example.com", // not a secret — should remain
-		"APP_NAME=redactr",               // not a secret — should remain
+		"PUBLIC_URL=https://example.com",   // not a secret — should remain
+		"APP_NAME=redactr",                  // not a secret — should remain
 	}, "\n")
 
 	out, n, err := s.Redact(env)

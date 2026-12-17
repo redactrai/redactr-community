@@ -169,9 +169,6 @@ const (
 
 var urlAlphabet = strings.NewReplacer("-", "+", "_", "/")
 
-// isEncoded reports whether s is in the standard or the URL base64 alphabet.
-func isEncoded(s string) bool { return isBase64(s) || isBase64(urlAlphabet.Replace(s)) }
-
 // payload redacts a value that its neighbours mark as inline binary. The mark
 // is only trusted when the value is encoded like one.
 func (r *redactor) payload(n *node) {
@@ -284,12 +281,11 @@ var structural = map[string]bool{
 	"container_id": true, "approval_request_id": true, "tool_name": true,
 }
 
-// Ciphertext and signatures of the provider, as its SDKs name them. Any change
-// makes the provider reject the request.
-var opaqueMembers = map[string]bool{
-	"encrypted_content": true, "encrypted_index": true, "encrypted_stdout": true,
-	"signature": true, "thoughtSignature": true, "thought_signature": true,
-	"reasoning_opaque": true,
+// isOpaque reports a member that holds ciphertext or a signature of the
+// provider. No rule runs on it: any change makes the provider reject the request.
+func isOpaque(key string) bool {
+	return strings.HasPrefix(key, "encrypted_") || key == "signature" || key == "reasoning_opaque" ||
+		strings.HasSuffix(key, "Signature") || strings.HasSuffix(key, "_signature")
 }
 
 // Exempt members that are checked for the shape their name promises, so that the
@@ -347,15 +343,7 @@ func (r *redactor) content(n *node) {
 				r.str(kid, "")
 			}
 		case structural[key]:
-		case opaqueMembers[key]:
-			switch {
-			case kid.str == nil:
-				r.content(kid)
-			case isEncoded(*kid.str):
-				r.credentials(kid)
-			default:
-				r.str(kid, "")
-			}
+		case isOpaque(key) && kid.str != nil:
 		case isMedia(n, key), key == "result" && n.text("type") == "image_generation_call":
 			r.payload(kid)
 		case (key == "variables" || key == "attributes" || key == "output") && kid.object:
