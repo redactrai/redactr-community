@@ -82,6 +82,12 @@ const urlUserStop = `\s/:@"?#'(),<>\[\]` + "`"
 // A URL password. It never holds "://", so it cannot reach into a later URL.
 const urlPass = `(?:[^\s":]|:+(?:/:+)*(?:[^\s":/]|/[^\s":/]))*(?::+(?:/:+)*/?)?`
 
+// A value on the line after its key: it ends its line, so "return x" is not one.
+const nextLineValue = `[ \t]*\r?\n\s*["']?(?P<v>[^\s'"]{4,})["']?[,;)}]*[ \t]*(?:#[^\r\n]*)?\r?$`
+
+const passwordKey = `(?:password|passwd|pwd|_pass\b)`
+const envKey = `\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*`
+
 // Names whose value lets its holder in as a logged-in user.
 // The name starts a word (not "assess" or "possession") or a camelCase part.
 const sessionName = `(?:(?:\b|_)(?:php|j)?(?:sess(?:ion)?(?:[_-]?id)?|sid|cookie)|(?-i:Sess(?:ion)?(?:I[Dd])?|Cookie)|[cx]srf(?:[_-]?(?:id|token))?)`
@@ -113,19 +119,22 @@ func DefaultPatterns() []PatternDef {
 		// belong to it, so code that merely quotes the header keeps its text.
 		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote, Credential: true, Literal: "-----BEGIN"},
 		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`, Credential: true, Literal: "eyJ"},
-		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb|postgres(?:ql)?|mysql|rediss?|amqps?)(?:\+[a-z0-9_]+)?://(?:[^\s"]*@)?[^\s"<>]+`, Credential: true, Literal: "://"},
+		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb|postgres(?:ql)?|mysql|rediss?|amqps?)(?:\+[a-z0-9_]+)?://(?:[^\s"]*@)?[^\s"<>]+`, Accept: connectionString, Credential: true, Literal: "://"},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^` + urlUserStop + `]+:(?P<v>` + urlPass + `)@`, Accept: urlPassword, Credential: true, Literal: "@"},
 		// Any other scheme: no "/" in the password, so a path with "@" is not one.
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)[a-z][a-z0-9+.\-]*://[^` + urlUserStop + `]*:(?P<v>[^\s"/]+)@`, Accept: urlPassword, Credential: true, Literal: "@"},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^` + urlUserStop + `]{12,})@`, Credential: true, Literal: "@"},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`, Credential: true, Literal: "="},
-		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
-		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:password|passwd|pwd|_pass\b)["']?\s*[=:][ \t]*["']?(?P<v>[^\s'"]{4,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
+		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:][ \t]*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
+		{Name: "GENERIC-SECRET", Pattern: `(?i)` + passwordKey + `["']?\s*[=:][ \t]*["']?(?P<v>[^\s'"]{4,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
+		// No quote after the key, so `case "pwd":` does not take the next line.
+		{Name: "GENERIC-SECRET", Pattern: `(?im)` + passwordKey + `\s*[=:]` + nextLineValue, Accept: secretValue, Skip: notNextLineSecret, Keyed: true},
 		// .env-style assignments where the KEY name signals a secret, including
 		// prefixes/suffixes (DATABASE_PASSWORD, STRIPE_API_KEY, *_ACCESS_KEY,
 		// CLIENT_SECRET, *_TOKEN). Redacts the whole KEY=value so the AI never
 		// sees the value when a tool reads your .env/credentials files.
-		{Name: "ENV-SECRET", Pattern: `(?i)\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{6,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
+		{Name: "ENV-SECRET", Pattern: `(?i)` + envKey + `["']?\s*[=:][ \t]*["']?(?P<v>[^\s'"]{6,})`, Accept: secretValue, Skip: notSecret, Keyed: true},
+		{Name: "ENV-SECRET", Pattern: `(?im)` + envKey + `["']?\s*[=:]` + nextLineValue, Accept: secretValue, Skip: notNextLineSecret, Keyed: true},
 		{Name: "SESSION", Pattern: `(?i)` + sessionName + `["']?[ \t]*[=:][ \t]*["']?(?P<v>[^\s'",;&\[\]{}<>]{8,})`, Accept: sessionValue, Keyed: true},
 		{Name: "IP-ADDRESS", Pattern: `\b(?:\d{1,3}\.){3}\d{1,3}\b`},
 		// IPv6: full form only (8 groups) — shortened forms match random hex

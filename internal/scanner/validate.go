@@ -11,8 +11,10 @@ var (
 	referenceRe = regexp.MustCompile(`\$\{\{\s*[\w.\-]+\s*\}\}|\$\{\w+\}|\$\([A-Z_][A-Z0-9_]*\)|\$[A-Z_][A-Z0-9_]*\b`)
 	// What may stand between references: separators, or a path after one.
 	betweenRefsRe = regexp.MustCompile(`^(?:[:@,;.)}\-]*|(?:/[\w.\-]*)+[,;)}]*)$`)
-	// A slot that code fills in: %s or {name}.
-	formatSlotRe = regexp.MustCompile(`^(?:%[sv]|\{[\w.]*\})$`)
+	// A slot that code fills in: %s, {name} or ${this.name}.
+	formatSlotRe = regexp.MustCompile(`^(?:%[a-z]|\$?\{[\w.]*\})$`)
+	// The password of a URL.
+	userinfoPassRe = regexp.MustCompile(`://[^/\s:@]*:([^/\s"]*)@`)
 	// ${NAME:-default} and its sisters. The default is a literal in the file.
 	defaultRe = regexp.MustCompile(`^\$\{\w+:?[-=+](.*?)\}?[,;)]*$`)
 	// The start of a command or expression that goes on after a space, so no
@@ -77,14 +79,36 @@ func notSecret(key, v string) bool {
 	return countKeyRe.MatchString(name) && strings.Trim(v, "0123456789,") == ""
 }
 
+// A next line that is its own assignment or YAML key, not a value. A final "="
+// alone is base64 padding, unless the name is in capitals.
+var nextKeyRe = regexp.MustCompile(`^(?:[\w.\-]+(?::$|=[^=])|[A-Z_][A-Z0-9_]*=$)`)
+
+func notNextLineSecret(key, v string) bool { return nextKeyRe.MatchString(v) || notSecret(key, v) }
+
+// slot reports whether v is filled in by code or kept elsewhere.
+func slot(v string) bool { return formatSlotRe.MatchString(v) || bareReference(v) }
+
+// connectionString rejects a database URL whose password is a slot or reference.
+func connectionString(v string) int {
+	if m := userinfoPassRe.FindStringSubmatch(v); m != nil && slot(m[1]) {
+		return 0
+	}
+	return len(v)
+}
+
 // trimQuote leaves a closing quote out of a match.
 func trimQuote(v string) int { return len(strings.TrimRight(v, "\"'`")) }
 
 // urlPassword rejects "5173/@vite/client" and "8080?from=@a": digits then "/",
 // "?" or "#" are a port and a path or query that contains "@", not a password.
 // The same holds for digits then a delimiter that ends a URL in text or code.
+// A slot or reference before the first "/", "?" or "#" is a port in a template.
 func urlPassword(v string) int {
-	if bareReference(v) || formatSlotRe.MatchString(strings.TrimSuffix(v, "@")) {
+	head := strings.TrimSuffix(v, "@")
+	if i := strings.IndexAny(head, "/?#"); i >= 0 {
+		head = head[:i]
+	}
+	if bareReference(v) || slot(head) {
 		return 0
 	}
 	if rest := strings.TrimLeft(v, "0123456789"); len(rest) < len(v) && rest != "" && strings.IndexByte("/?#'`,;|)<>]}", rest[0]) >= 0 {
@@ -119,14 +143,15 @@ func isCodeName(v string) bool {
 	return inWords >= 8 && inWords*10 >= chars*7 && pronounceable(v) && englishLike(v)
 }
 
-// spokenPassword accepts "password is X" only when X does not look like a word.
+// spokenPassword accepts "password is X" only when X has a digit or a symbol
+// other than "-", so "case-sensitive" and "URL-encoded" are not passwords.
 func spokenPassword(v string) int {
-	v = strings.TrimRight(v, ".!?)")
+	v = strings.TrimRight(v, ".!?):")
 	if len(v) < 4 || strings.HasPrefix(v, placeholderPrefix) {
 		return 0
 	}
-	for i, r := range v {
-		if !unicode.IsLetter(r) || (i > 0 && unicode.IsUpper(r)) {
+	for _, r := range v {
+		if !unicode.IsLetter(r) && r != '-' {
 			return len(v)
 		}
 	}
