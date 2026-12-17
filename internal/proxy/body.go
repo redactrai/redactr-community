@@ -166,7 +166,8 @@ func isBase64(s string) bool {
 // Media is never this short; a key or a password is.
 const (
 	minPayload    = 64
-	minURLPayload = 256 // "-" and "_" also join ordinary words
+	minOpaque     = 1024 // an unmarked value must be media-sized
+	minURLPayload = 256  // "-" and "_" also join ordinary words
 )
 
 var urlAlphabet = strings.NewReplacer("-", "+", "_", "/")
@@ -206,7 +207,7 @@ func isMedia(obj *node, key string) bool {
 func (r *redactor) str(n *node, key string) {
 	s := *n.str
 	// Inline binary (images, audio, PDFs) cannot be scanned as text.
-	if isBase64DataURL(s) || r.opaqueBase64(s) {
+	if isBase64DataURL(s) || r.opaqueBase64(s, key) {
 		return
 	}
 	if key == "" {
@@ -219,8 +220,9 @@ func (r *redactor) str(n *node, key string) {
 // opaqueBase64 reports a whole-string base64 value under any key (Ollama
 // images, llama.cpp multimodal_data): media that a rule would break. A value that
 // decodes to text with a credential in it is not opaque.
-func (r *redactor) opaqueBase64(s string) bool {
-	if !isPayload(s) {
+func (r *redactor) opaqueBase64(s, key string) bool {
+	// Keys and tokens are shorter than media: only a media-sized value is opaque.
+	if len(s) < minOpaque || !isPayload(s) {
 		return false
 	}
 	s = strings.NewReplacer("\r", "", "\n", "", "-", "+", "_", "/").Replace(s)
@@ -228,7 +230,7 @@ func (r *redactor) opaqueBase64(s string) bool {
 	if err != nil || !utf8.Valid(raw) {
 		return true
 	}
-	return len(r.find.Spans(string(raw))) == 0
+	return len(r.find.Spans(string(raw))) == 0 && (key == "" || len(r.find.SpansKeyed(key, s)) == 0)
 }
 
 // credentials redacts only certain credentials, in a value that the provider
