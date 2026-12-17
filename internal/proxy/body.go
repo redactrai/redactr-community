@@ -2,11 +2,13 @@ package proxy
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/redactrai/redactr-community/internal/scanner"
 )
@@ -204,7 +206,7 @@ func isMedia(obj *node, key string) bool {
 func (r *redactor) str(n *node, key string) {
 	s := *n.str
 	// Inline binary (images, audio, PDFs) cannot be scanned as text.
-	if isBase64DataURL(s) {
+	if isBase64DataURL(s) || r.opaqueBase64(s) {
 		return
 	}
 	if key == "" {
@@ -212,6 +214,21 @@ func (r *redactor) str(n *node, key string) {
 		return
 	}
 	r.apply(n, r.find.SpansKeyed(key, s))
+}
+
+// opaqueBase64 reports a whole-string base64 value under any key (Ollama
+// images, llama.cpp multimodal_data): media that a rule would break. A value that
+// decodes to text with a credential in it is not opaque.
+func (r *redactor) opaqueBase64(s string) bool {
+	if !isPayload(s) {
+		return false
+	}
+	s = strings.NewReplacer("\r", "", "\n", "", "-", "+", "_", "/").Replace(s)
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(s, "="))
+	if err != nil || !utf8.Valid(raw) {
+		return true
+	}
+	return len(r.find.Spans(string(raw))) == 0
 }
 
 // credentials redacts only certain credentials, in a value that the provider

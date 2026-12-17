@@ -39,10 +39,11 @@ func TestTable_ToolPayloads(t *testing.T) {
 			}
 		}
 	}
-	// Without a mark, the name "bytes" or "data" hides nothing.
+	// Without a mark, the name "bytes" or "data" hides nothing. A value that is
+	// not whole-string base64 is scanned (base64 is opaque under any key).
 	for _, p := range []string{`{"bytes":"@@"}`, `{"data":"@@"}`} {
 		body := `{"messages":[{"role":"assistant","content":[{"type":"tool_use","input":` + p + `}]}]}`
-		if out := redactBody(t, strings.Replace(body, "@@", media, 1)); !strings.Contains(out, "[REDACTED-") {
+		if out := redactBody(t, strings.Replace(body, "@@", media+"!", 1)); !strings.Contains(out, "[REDACTED-") {
 			t.Errorf("unmarked value was not scanned: %s", out)
 		}
 	}
