@@ -11,7 +11,7 @@ import (
 	"github.com/redactrai/redactr-community/internal/scanner"
 )
 
-// A file that was not inspected is an error; a binary file is not.
+// A file that cannot be read is an error; a big text file (a warning) and a binary file are not.
 func TestTable_NotInspectedIsReported(t *testing.T) {
 	const secret = "DB_PASSWORD=sup3rs3cretval123\n"
 	big := strings.Repeat("x\n", 3<<20)
@@ -20,7 +20,7 @@ func TestTable_NotInspectedIsReported(t *testing.T) {
 		mode    os.FileMode
 		fails   bool
 	}{
-		"big text":   {secret + big, 0o644, true},
+		"big text":   {secret + big, 0o644, false}, // a warning through link
 		"big binary": {"\x00" + big, 0o644, false},
 		"unreadable": {secret, 0, true},
 		"small":      {secret, 0o644, false},

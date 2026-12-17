@@ -2,7 +2,6 @@ package filescan
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -122,9 +121,8 @@ func linkCovered(root, path string) bool {
 // walk calls fn for every text file under root that is safe to read and rewrite.
 // It skips VCS and dependency folders, symlinks and binary files.
 // The root itself may be a link: the user named it. An error from fn stops the
-// walk; failed is called for each file or folder that cannot be read, and for
-// each text file that is too big to inspect. link is called with the name of each
-// symlink that leads to text the walk does not read.
+// walk; failed is called for each file or folder that cannot be read. link is called with the name of each symlink
+// that leads to text the walk does not read, and of each text file that is too big.
 func walk(root string, fn func(textFile) error, failed func(error), link func(string)) error {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -171,7 +169,7 @@ func walk(root string, fn func(textFile) error, failed func(error), link func(st
 			case err != nil:
 				failed(err)
 			case !looksBinary(head):
-				failed(fmt.Errorf("%s: larger than %d MB: not inspected", shown, maxFileSize>>20))
+				link(shown) // a warning, as for a symlink
 			}
 			return nil
 		}

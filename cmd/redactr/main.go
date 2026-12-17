@@ -472,6 +472,10 @@ func runDoctor() {
 }
 
 func warnLink(path string) {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink == 0 {
+		fmt.Fprintf(os.Stderr, "warning: %s: larger than 5 MB: not inspected\n", path)
+		return
+	}
 	fmt.Fprintf(os.Stderr, "warning: %s: symlink not followed: not inspected\n", path)
 }
 
@@ -518,7 +522,7 @@ func runScan(args []string) {
 		}
 		done := fmt.Sprintf("done: %d redactions written", total)
 		if links > 0 {
-			done += fmt.Sprintf(", %d symlink(s) not inspected", links)
+			done += fmt.Sprintf(", %d item(s) not inspected", links)
 		}
 		fmt.Println(done)
 		if failed {
@@ -554,7 +558,7 @@ func runScan(args []string) {
 		os.Exit(1)
 	}
 	if links > 0 {
-		fmt.Printf("no secrets found; %d symlink(s) not read.\n", links)
+		fmt.Printf("no secrets found; %d item(s) not read.\n", links)
 		return
 	}
 	fmt.Println("no secrets found.")
