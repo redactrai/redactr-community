@@ -137,6 +137,8 @@ var (
 	identifierRe = regexp.MustCompile(`\b[0-9a-f]{40}\b|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
 	// One piece of a path or identifier: a word, camelCase, an acronym or a short number.
 	wordRe = regexp.MustCompile(`^(?:(?:[a-z]+|[A-Z][a-z]{2,}|Id|Of|To|In|On|Is|At|By)(?:[A-Z][a-z]{2,}|Id|Of|To|In|On|Is|At|By|[A-Z]{2,})*(?:[A-Z]?[0-9]{1,2})?|[A-Z]+[0-9]{0,2}|[a-z]{1,3}[0-9]{1,4}|[0-9]{1,6})$`)
+	// Capitalised words joined by - or _ that end in a number, as in Summer-Holiday-Paris-2024.
+	wordChainRe = regexp.MustCompile(`^(?:[A-Z][a-z]+[-_]){2,}[A-Za-z]*[0-9]+$`)
 	// The words inside a piece, split at case changes.
 	letterRunRe = regexp.MustCompile(`[A-Z]?[a-z]+|[A-Z]+`)
 	// A word that names a credential, such as apiKey or accesstoken.
@@ -214,6 +216,9 @@ func pronounceable(piece string) bool {
 // word or a named identifier, as in a file path or a function name. Random
 // secrets fail this on at least one piece.
 func looksLikeCode(text string, start, end int) bool {
+	if wordChainRe.MatchString(text[start:end]) {
+		return false // words and a number, joined by - or _: a passphrase
+	}
 	rest := []byte(text[start:end])
 	for _, m := range identifierRe.FindAllStringIndex(text[start:end], -1) {
 		if identifierContext(text, start+m[0], start+m[1]) {

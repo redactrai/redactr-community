@@ -144,3 +144,20 @@ func TestRandomTokensAreNotCode(t *testing.T) {
 		}
 	}
 }
+
+// A password built of words and a number is not code; a path or a name is.
+func TestWordBuiltPasswords(t *testing.T) {
+	s := New()
+	for _, pw := range []string{"Correct-Horse-Battery-Staple-42", "Summer-Holiday-Paris-2024", "Summer_Holiday_Paris_2024"} {
+		for _, text := range []string{pw, `{"db_pass": "` + pw + `"}`} {
+			if got, _, _ := s.Redact(text); strings.Contains(got, pw) {
+				t.Errorf("not redacted: %q -> %q", text, got)
+			}
+		}
+	}
+	for _, id := range []string{"internal/scanner/entropy_test.go", "getUserAccountSettingsManager", "X-Content-Type-Options-Header"} {
+		if got, _, _ := s.Redact("see " + id + " now"); !strings.Contains(got, id) {
+			t.Errorf("redacted: %q -> %q", id, got)
+		}
+	}
+}
