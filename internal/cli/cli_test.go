@@ -41,6 +41,16 @@ func TestProxyEnv_allowedLoopbackIsNotExempt(t *testing.T) {
 	}
 }
 
+func TestProxyEnv_allowedIPv6LoopbackIsNotExempt(t *testing.T) {
+	for _, entry := range []string{"::1", "[::1]", "[::1]:4000"} {
+		allow := proxy.NewAllowlist(append([]string{entry}, proxy.DefaultAllowHosts...))
+		env := ProxyEnv("a", "c", nil, allow)
+		if want := "NO_PROXY=localhost,127.0.0.1"; !slices.Contains(env, want) {
+			t.Errorf("allow %q: want %s; got %v", entry, want, env)
+		}
+	}
+}
+
 func TestProxyEnv(t *testing.T) {
 	env := ProxyEnv("http://127.0.0.1:8080", "/home/u/.redactr-community/ca.pem", nil, proxy.NewAllowlist(proxy.DefaultAllowHosts))
 	joined := strings.Join(env, "\n")

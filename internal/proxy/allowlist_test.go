@@ -24,3 +24,42 @@ func TestAllowlistMatchesTrailingDot(t *testing.T) {
 		t.Error("a fully qualified name must match")
 	}
 }
+
+func TestHostOnly(t *testing.T) {
+	cases := map[string]string{
+		"::1":                 "::1",
+		"[::1]":               "::1",
+		"[::1]:4000":          "::1",
+		"localhost:4000":      "localhost",
+		"127.0.0.1":           "127.0.0.1",
+		"api.openai.com.:443": "api.openai.com",
+		"*.githubcopilot.com": "*.githubcopilot.com",
+	}
+	for in, want := range cases {
+		if got := hostOnly(in); got != want {
+			t.Errorf("hostOnly(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+// Every spelling given to `redactr allow` must work for every spelling on the wire.
+func TestAllowlistLoopbackForms(t *testing.T) {
+	forms := map[string][]string{
+		"::1":            {"::1", "[::1]", "[::1]:4000"},
+		"[::1]":          {"::1", "[::1]", "[::1]:4000"},
+		"[::1]:4000":     {"::1", "[::1]", "[::1]:4000"},
+		"localhost:4000": {"localhost", "localhost:4000"},
+		"127.0.0.1":      {"127.0.0.1", "127.0.0.1:4000"},
+	}
+	for entry, hosts := range forms {
+		a := NewAllowlist([]string{entry})
+		for _, h := range hosts {
+			if !a.Match(h) {
+				t.Errorf("allow %q: Match(%q)=false", entry, h)
+			}
+			if !a.Exempts(h) {
+				t.Errorf("allow %q: Exempts(%q)=false", entry, h)
+			}
+		}
+	}
+}
