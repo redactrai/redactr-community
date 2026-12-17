@@ -24,7 +24,7 @@ func TestHandleBody_ProviderReferencesUnchanged(t *testing.T) {
 	body := `{"input":[{"type":"code_interpreter_call","container_id":"` + c + `"},
 		{"type":"mcp_approval_response","approval_request_id":"` + c + `","approve":true},
 		{"type":"image_generation_call","id":"a","result":"` + payload + `"},
-		{"role":"user","content":[{"type":"tool_reference","tool_name":"` + c + `"},{"type":"input_file","file_url":"` + c + `"}]}]}`
+		{"role":"user","content":[{"type":"tool_reference","tool_name":"` + c + `"},{"type":"input_file","file_url":"https://host.example/a.pdf"}]}]}`
 	if out := redactBody(t, body); out != body {
 		t.Errorf("reference was rewritten:\n%s", out)
 	}

@@ -8,7 +8,6 @@ import (
 	"io"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/redactrai/redactr-community/internal/scanner"
 )
@@ -129,30 +128,6 @@ func (r *redactor) replace(n *node, s string) {
 	r.edits = append(r.edits, edit{n.start, n.end, bytes.TrimRight(buf.Bytes(), "\n")})
 }
 
-// isMediaType reports a media type: text and JSON payloads are scanned.
-func isMediaType(t string) bool {
-	t = strings.ToLower(t)
-	for _, p := range []string{"image/", "audio/", "video/", "application/pdf"} {
-		if strings.HasPrefix(t, p) {
-			return true
-		}
-	}
-	return false
-}
-
-// isBase64DataURL reports whether s is a media data URL whose whole payload is base64.
-// The prefix alone proves nothing: plain text can follow it.
-func isBase64DataURL(s string) bool {
-	if !strings.HasPrefix(s, "data:") {
-		return false
-	}
-	head, _, found := strings.Cut(s[:min(len(s), 200)], ",")
-	if !found || !strings.HasSuffix(head, ";base64") || !isMediaType(head[len("data:"):]) {
-		return false
-	}
-	return isBase64(s[len(head)+1:])
-}
-
 // isBase64 reports whether s decodes as standard base64, padded or not, without
 // decoding it. Like the decoder, it ignores line breaks.
 func isBase64(s string) bool {
@@ -174,40 +149,35 @@ func isBase64(s string) bool {
 	return pad <= 2 && (chars+pad)%4 == 0
 }
 
-// Media is never this short; a key or a password is.
-const (
-	minPayload    = 64
-	minURLPayload = 256 // "-" and "_" also join ordinary words
-)
-
 var urlAlphabet = strings.NewReplacer("-", "+", "_", "/")
 
-// payload redacts a value that its neighbours mark as inline binary. The mark
-// is only trusted when the value is encoded like one.
-func (r *redactor) payload(n *node) {
-	if n.str == nil {
-		r.content(n)
-		return
-	}
-	if isPayload(*n.str) {
-		return // no rule: a chance match would break the media
-	}
-	r.str(n, "")
-}
+// mediaMagic holds the first bytes of media and container formats.
+var mediaMagic = []string{"\x89PNG", "\xff\xd8\xff", "GIF8", "BM", "II*\x00", "MM\x00*", "%PDF", "ID3", "\xff\xfb",
+	"OggS", "fLaC", "\x1a\x45\xdf\xa3", "PK\x03\x04", "\x1f\x8b"}
 
-// isPayload reports whether s is long enough and encoded like media.
-func isPayload(s string) bool {
-	return len(s) >= minPayload && isBase64(s) || len(s) >= minURLPayload && isBase64(urlAlphabet.Replace(s))
-}
-
-// isMedia reports whether the neighbours of member key mark it as inline binary:
-// "data" beside a base64 or media type, or "bytes" in a "source" (Bedrock).
-func isMedia(obj *node, key string) bool {
-	switch key {
-	case "data":
-		return obj.text("type") == "base64" || obj.field("mimeType") != nil || obj.field("mime_type") != nil || audioFormats[obj.text("format")]
-	case "bytes":
-		return obj.name == "source"
+// isMediaPayload reports a whole-string base64 value (or a base64 data URL)
+// that starts with the magic bytes of media. Only that is opaque: a rule would
+// break it. Member names and media types decide nothing.
+func isMediaPayload(s string) bool {
+	if strings.HasPrefix(s, "data:") {
+		head, _, found := strings.Cut(s[:min(len(s), 200)], ",")
+		if !found || !strings.HasSuffix(head, ";base64") {
+			return false
+		}
+		s = s[len(head)+1:]
+	}
+	if len(s) < 16 || !isBase64(s) && !isBase64(urlAlphabet.Replace(s)) {
+		return false
+	}
+	head := urlAlphabet.Replace(strings.NewReplacer("\r", "", "\n", "").Replace(s[:min(len(s), 64)]))
+	raw, _ := base64.StdEncoding.DecodeString(head[:len(head)/4*4])
+	if len(raw) >= 12 && (string(raw[4:8]) == "ftyp" || string(raw[:4]) == "RIFF" && strings.Contains("WEBP WAVE AVI ", string(raw[8:12]))) {
+		return true
+	}
+	for _, m := range mediaMagic {
+		if strings.HasPrefix(string(raw), m) {
+			return true
+		}
 	}
 	return false
 }
@@ -217,7 +187,7 @@ func isMedia(obj *node, key string) bool {
 func (r *redactor) str(n *node, key string) {
 	s := *n.str
 	// Inline binary (images, audio, PDFs) cannot be scanned as text.
-	if isBase64DataURL(s) || r.opaqueBase64(s, key) {
+	if isMediaPayload(s) {
 		return
 	}
 	if key == "" {
@@ -227,47 +197,10 @@ func (r *redactor) str(n *node, key string) {
 	r.apply(n, r.find.SpansKeyed(key, s))
 }
 
-// mediaKeys name members that hold inline binary (Ollama images, llama.cpp
-// multimodal_data).
-var mediaKeys = map[string]bool{"data": true, "bytes": true, "images": true, "image": true,
-	"file_data": true, "multimodal_data": true, "audio": true}
-
-// hasMediaMagic reports a base64 value that starts with the magic bytes of media.
-func hasMediaMagic(s string) bool {
-	head := strings.NewReplacer("\r", "", "\n", "", "-", "+", "_", "/").Replace(s[:min(len(s), 64)])
-	head = head[:len(head)/4*4]
-	raw, err := base64.StdEncoding.DecodeString(head)
-	if err != nil || len(raw) < 12 {
-		return false
-	}
-	for _, m := range []string{"\x89PNG", "\xff\xd8\xff", "GIF8", "%PDF", "ID3", "OggS", "fLaC", "\xff\xfb", "\xff\xf3", "\x1aE\xdf\xa3"} {
-		if strings.HasPrefix(string(raw), m) {
-			return true
-		}
-	}
-	b := string(raw)
-	return b[:4] == "RIFF" && (b[8:12] == "WEBP" || b[8:12] == "WAVE" || b[8:12] == "AVI ") || b[4:8] == "ftyp"
-}
-
-// opaqueBase64 reports a whole-string base64 value that is media: it starts
-// with media magic bytes or sits under a media member name. A rule would break
-// it. A value that decodes to text with a credential in it is not opaque.
-func (r *redactor) opaqueBase64(s, key string) bool {
-	if !isPayload(s) || !mediaKeys[key] && !hasMediaMagic(s) {
-		return false
-	}
-	s = strings.NewReplacer("\r", "", "\n", "", "-", "+", "_", "/").Replace(s)
-	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(s, "="))
-	if err != nil || !utf8.Valid(raw) {
-		return true
-	}
-	return len(r.find.Spans(string(raw))) == 0 && (key == "" || len(r.find.SpansKeyed(key, s)) == 0)
-}
-
 // credentials redacts only certain credentials, in a value that the provider
 // reads and that other rules would break.
 func (r *redactor) credentials(n *node) {
-	if !isBase64DataURL(*n.str) {
+	if !isMediaPayload(*n.str) {
 		r.apply(n, r.find.CredentialSpans(*n.str))
 	}
 }
@@ -276,11 +209,12 @@ func (r *redactor) credentials(n *node) {
 // query stay: a signed URL (sig=, token=, X-Amz-Signature=) breaks if they change.
 func (r *redactor) userinfo(n *node) {
 	u := *n.str
-	if isBase64DataURL(u) {
+	i := strings.Index(u, "://")
+	if isMediaPayload(u) {
 		return
 	}
-	i := strings.Index(u, "://")
 	if i < 0 {
+		r.str(n, "")
 		return
 	}
 	authority := i + 3 + strings.IndexAny(u[i+3:]+"/", "/?#")
@@ -314,9 +248,6 @@ func (r *redactor) data(n *node, key string, typedParts bool) {
 	for i, kid := range n.kids {
 		if n.object {
 			key = n.keys[i]
-			if kid.str != nil && isMedia(n, key) && isPayload(*kid.str) {
-				continue
-			}
 		}
 		r.data(kid, key, typedParts)
 	}
@@ -366,12 +297,6 @@ var (
 // isToken reports whether s can be a keyword such as "csv" or "image/png".
 func isToken(s string) bool { return len(s) <= 64 && !strings.ContainsAny(s, " \t\r\n") }
 
-// Values of "format" that mark an object's "data" as base64 audio.
-var audioFormats = map[string]bool{
-	"wav": true, "mp3": true, "flac": true, "opus": true, "aac": true, "ogg": true,
-	"m4a": true, "webm": true, "pcm16": true, "g711_ulaw": true, "g711_alaw": true,
-}
-
 // content redacts message content: any string that is not structural.
 func (r *redactor) content(n *node) {
 	if n.str != nil {
@@ -411,19 +336,6 @@ func (r *redactor) content(n *node) {
 			}
 		case structural[key]:
 		case isOpaque(key) && kid.str != nil:
-		case isMedia(n, key), key == "result" && n.text("type") == "image_generation_call":
-			r.payload(kid)
-		case mediaKeys[key] && !kid.object:
-			items := kid.kids
-			if kid.str != nil {
-				items = []*node{kid}
-			}
-			for _, item := range items {
-				if item.str != nil && r.opaqueBase64(*item.str, key) {
-					continue
-				}
-				r.content(item)
-			}
 		case (key == "variables" || key == "attributes" || key == "output") && kid.object:
 			r.data(kid, "", true)
 		case key == "arguments":

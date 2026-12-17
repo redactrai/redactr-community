@@ -6,24 +6,45 @@ import (
 	"testing"
 )
 
-// A whole-string base64 value under any key is opaque media (Ollama images,
-// llama.cpp multimodal_data). A base64 that decodes to a credential is not.
-func TestHandleBody_Base64UnderAnyKey(t *testing.T) {
-	img := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), strings.Repeat("\x00\xff\xfe\x01binary", 150)...))
-	for name, body := range map[string]string{
-		"ollama images":  `{"model":"m","messages":[{"role":"user","content":"hi","images":["` + img + `"]}]}`,
-		"multimodal":     `{"prompt":"x","multimodal_data":["` + img + `"]}`,
-		"unlisted key":   `{"messages":[{"role":"user","content":[{"type":"x","blob":"` + img + `"}]}]}`,
-		"tool input key": `{"messages":[{"role":"user","content":[{"type":"tool_use","input":{"pic":"` + img + `"}}]}]}`,
+// Only a whole-string base64 that starts with media magic bytes is opaque.
+// Member names and media types decide nothing.
+func TestHandleBody_OpaqueMediaTable(t *testing.T) {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	png := func(n int) string { return b64("\x89PNG\r\n\x1a\n" + strings.Repeat("\x00\xff\xfe\x01bin", n)) }
+	der := b64("\x30\x82\x04\xa4" + strings.Repeat("\x02\x01\x00\x9a\xb3\xc4\xd5\x11\x77", 150))
+	hex := strings.Repeat("9f2c4e7a1b8d3056", 75)
+	csv := b64("user,password\nbob,Zq8wXv2LmT9k\nkey,AKIAIOSFODNN7EXAMPLE\n")
+	msg := func(content string) string { return `{"messages":[{"role":"user","content":` + content + `}]}` }
+	use := func(in string) string { return msg(`[{"type":"tool_use","input":` + in + `}]`) }
+	for name, c := range map[string]struct {
+		body string
+		keep bool
+	}{
+		"ollama 3KB image":      {`{"messages":[{"role":"user","content":"hi","images":["` + png(450) + `"]}]}`, true},
+		"600 byte png":          {`{"messages":[{"role":"user","content":"hi","images":["` + png(100) + `"]}]}`, true},
+		"multimodal_data":       {`{"prompt":"x","multimodal_data":["` + png(100) + `"]}`, true},
+		"png under any key":     {use(`{"blob":"` + png(100) + `"}`), true},
+		"png data url":          {msg(`"data:image/png;base64,` + png(100) + `"`), true},
+		"png in image_url":      {msg(`[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + png(100) + `"}}]`), true},
+		"hex under data":        {use(`{"data":"` + hex + `"}`), false},
+		"der under image":       {use(`{"image":"` + der + `"}`), false},
+		"der under bytes":       {use(`{"bytes":"` + der + `"}`), false},
+		"der private_key":       {use(`{"private_key":"` + der + `"}`), false},
+		"hex pfx":               {use(`{"pfx":"` + hex + `"}`), false},
+		"hex tool result":       {msg(`[{"type":"tool_result","content":"` + hex + `"}]`), false},
+		"hex user text":         {msg(`"` + hex + `"`), false},
+		"csv under inlineData":  {msg(`[{"inlineData":{"mimeType":"text/csv","data":"` + csv + `"}}]`), false},
+		"text data url":         {msg(`"data:text/plain;base64,` + der + `"`), false},
+		"json data url":         {msg(`"data:application/json;base64,` + der + `"`), false},
+		"text url in image_url": {msg(`[{"type":"image_url","image_url":{"url":"data:text/plain;base64,` + csv + `"}}]`), false},
 	} {
-		if out := redactBody(t, body); out != body {
-			t.Errorf("%s was rewritten: %s", name, out)
+		out := redactBody(t, c.body)
+		if c.keep && out != c.body {
+			t.Errorf("%s was rewritten: %.200s", name, out)
 		}
-	}
-	secret := base64.StdEncoding.EncodeToString([]byte("password=Zq8wXv2LmT9k; key=AKIAIOSFODNN7EXAMPLE; pad pad pad pad"))
-	body := `{"messages":[{"role":"user","content":"hi","images":["` + secret + `"]}]}`
-	if out := redactBody(t, body); strings.Contains(out, secret) {
-		t.Errorf("encoded credential leaked: %s", out)
+		if !c.keep && out == c.body {
+			t.Errorf("%s was not scanned", name)
+		}
 	}
 }
 
@@ -42,7 +63,7 @@ func TestHandleBody_RandomKeysNotOpaque(t *testing.T) {
 	}
 	keys = append(keys, "9f2c4e7a1b8d3056f2a9c4e7b1d83065e9f2c4a7b1d8306f5e9a2c4b7d1830f", "Zq8wXv2LmT9kPb4NcR7sYd1HgJ5eFa3UoW6iVt0QxB2nMlKzAyCuDrEj")
 	for _, k := range keys {
-		for _, name := range []string{"api_key", "secret", "key", "value", "token", "password", "content"} {
+		for _, name := range []string{"api_key", "secret", "key", "value", "token", "password", "content", "data", "bytes", "image"} {
 			for shape, body := range map[string]string{
 				"tool_use": `{"messages":[{"role":"user","content":[{"type":"tool_use","input":{"` + name + `":"` + k + `"}}]}]}`,
 				"result":   `{"messages":[{"role":"user","content":[{"type":"tool_result","content":"` + k + `","` + name + `":"` + k + `"}]}]}`,
@@ -52,48 +73,6 @@ func TestHandleBody_RandomKeysNotOpaque(t *testing.T) {
 					t.Errorf("%s/%s leaked %s: %s", shape, name, k[:8], out)
 				}
 			}
-		}
-	}
-}
-
-func TestHandleBody_LargeImageUntouched(t *testing.T) {
-	img := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), strings.Repeat("\x00\xff\xfe\x01binary-image", 150)...))
-	for _, body := range []string{
-		`{"messages":[{"role":"user","content":"hi","images":["` + img + `"]}]}`,
-		`{"messages":[{"role":"user","content":[{"type":"tool_use","input":{"pic":"` + img + `"}}]}]}`,
-	} {
-		if out := redactBody(t, body); out != body {
-			t.Errorf("image rewritten: %.200s", out)
-		}
-	}
-}
-
-// Round 12: only media is opaque. Long keys and non-media data URLs are scanned.
-func TestHandleBody_OnlyMediaIsOpaque(t *testing.T) {
-	der := base64.StdEncoding.EncodeToString([]byte("\x30\x82\x04\xa4" + strings.Repeat("\x02\x01\x00\x9a\xb3\xc4\xd5\x11\x77", 150)))
-	hex := strings.Repeat("9f2c4e7a1b8d3056", 75)
-	for name, body := range map[string]string{
-		"private_key": `{"messages":[{"role":"user","content":[{"type":"tool_use","input":{"private_key":"` + der + `"}}]}]}`,
-		"pfx":         `{"messages":[{"role":"user","content":[{"type":"tool_use","input":{"pfx":"` + hex + `"}}]}]}`,
-		"result":      `{"messages":[{"role":"user","content":[{"type":"tool_result","content":"` + der + `"}]}]}`,
-		"user":        `{"messages":[{"role":"user","content":"` + hex + `"}]}`,
-		"text url":    `{"messages":[{"role":"user","content":"data:text/plain;base64,` + der + `"}]}`,
-		"json url":    `{"messages":[{"role":"user","content":"data:application/json;base64,` + der + `"}]}`,
-	} {
-		in := body
-		if out := redactBody(t, in); out == in {
-			t.Errorf("%s was not scanned", name)
-		}
-	}
-	png := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), []byte(strings.Repeat("\x00\xffabc", 120))...))
-	for name, body := range map[string]string{
-		"small images":  `{"messages":[{"role":"user","content":"x","images":["` + png + `"]}]}`,
-		"multimodal":    `{"prompt":"x","multimodal_data":["` + png + `"]}`,
-		"magic unkeyed": `{"messages":[{"role":"user","content":[{"type":"x","blob":"` + png + `"}]}]}`,
-		"image data":    `{"messages":[{"role":"user","content":"data:image/png;base64,` + png + `"}]}`,
-	} {
-		if out := redactBody(t, body); out != body {
-			t.Errorf("%s was rewritten: %.150s", name, out)
 		}
 	}
 }

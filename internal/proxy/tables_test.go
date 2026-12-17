@@ -10,7 +10,7 @@ import (
 // Base64 media in tool input and output stays; anything else there is scanned.
 func TestTable_ToolPayloads(t *testing.T) {
 	const key = "AKIAIOSFODNN7EXAMPLE"
-	media := strings.Repeat("A", 64) + "AIza" + strings.Repeat("b", 35) + "AAA"
+	media := "iVBORw0KGgoAAAA" + strings.Repeat("A", 49) + "AIza" + strings.Repeat("b", 35) + "AAA"
 	parts := []string{
 		`{"mimeType":"image/png","data":"@@"}`,
 		`{"mime_type":"image/png","data":"@@"}`,

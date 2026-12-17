@@ -68,7 +68,7 @@ func TestHandleBody_DataMustBeBase64(t *testing.T) {
 				t.Errorf("%s: leaked: %s", name, out)
 			}
 		}
-		for _, payload := range []string{blob, strings.Repeat("_-9j4AAQSkZJRgAB", 20)} {
+		for _, payload := range []string{blob, strings.Repeat("_9j_4AAQSkZJRgAB", 20)} {
 			in := strings.Replace(body, "@@", payload, 1)
 			if out := redactBody(t, in); out != in {
 				t.Errorf("%s: payload was rewritten: %s", name, out)
@@ -79,7 +79,7 @@ func TestHandleBody_DataMustBeBase64(t *testing.T) {
 
 // Random base64 holds runs that look like keys. A rewrite breaks the media.
 func TestHandleBody_PayloadIsNeverRewritten(t *testing.T) {
-	data := strings.Repeat("A", 64) + "AIza" + strings.Repeat("b", 35) + "AAA"
+	data := "iVBORw0KGgoAAAA" + strings.Repeat("A", 49) + "AIza" + strings.Repeat("b", 35) + "AAA"
 	body := `{"messages":[{"role":"user","content":[{"inlineData":{"mimeType":"image/png","data":"` + data + `"}}]}]}`
 	if out := redactBody(t, body); out != body {
 		t.Errorf("payload was rewritten: %s", out)
