@@ -122,3 +122,25 @@ func TestHandleBody_PointersAndSyncTokens(t *testing.T) {
 		t.Errorf("sync-like token was not scanned")
 	}
 }
+
+// A bare audio or image format names media, as in OpenAI input_audio.
+func TestHandleBody_BareFormatDeclaresMedia(t *testing.T) {
+	raw := make([]byte, 6000)
+	x := uint32(99)
+	for i := range raw {
+		x = x*1664525 + 1013904223
+		raw[i] = byte(x >> 24)
+	}
+	raw[0], raw[1] = 0xff, 0xfb
+	data := base64.StdEncoding.EncodeToString(raw)
+	for format, keep := range map[string]bool{"mp3": true, "wav": true, "png": true, "docx": true, "text": false, "json": false, "csv": false, "": false} {
+		fmtMember := ""
+		if format != "" {
+			fmtMember = `"format":"` + format + `",`
+		}
+		body := `{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{` + fmtMember + `"data":"` + data + `"}}]}]}`
+		if out := redactBody(t, body); (out == body) != keep {
+			t.Errorf("format %q: kept=%v, want %v", format, out == body, keep)
+		}
+	}
+}

@@ -190,8 +190,16 @@ func isMediaMIME(t string) bool {
 	return false
 }
 
+// mediaFormats are bare format names, as in OpenAI input_audio ("mp3").
+var mediaFormats = map[string]bool{"mp3": true, "wav": true, "aac": true, "flac": true, "ogg": true, "opus": true,
+	"m4a": true, "webm": true, "mp4": true, "png": true, "jpeg": true, "jpg": true, "gif": true, "webp": true,
+	"heic": true, "pdf": true, "docx": true, "xlsx": true, "pptx": true}
+
 // declaredMedia reports whether a member of obj declares a media type.
 func declaredMedia(obj *node) bool {
+	if mediaFormats[strings.ToLower(obj.text("format"))] {
+		return true
+	}
 	for _, k := range []string{"mime_type", "mimeType", "media_type", "format", "type"} {
 		if isMediaMIME(obj.text(k)) {
 			return true
