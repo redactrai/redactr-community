@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/redactrai/redactr-community/internal/scanner"
@@ -222,6 +223,21 @@ func (r *redactor) credentials(n *node) {
 	}
 }
 
+// userinfo redacts only the password of user:pass@host in a URL. The path and
+// query stay: a signed URL (sig=, token=, X-Amz-Signature=) breaks if they change.
+func (r *redactor) userinfo(n *node) {
+	u := *n.str
+	if isBase64DataURL(u) {
+		return
+	}
+	i := strings.Index(u, "://")
+	if i < 0 {
+		return
+	}
+	authority := i + 3 + strings.IndexAny(u[i+3:]+"/", "/?#")
+	r.apply(n, slices.DeleteFunc(r.find.CredentialSpans(u), func(sp scanner.Span) bool { return sp.End > authority }))
+}
+
 func (r *redactor) apply(n *node, spans []scanner.Span) {
 	if len(spans) == 0 {
 		return
@@ -327,7 +343,7 @@ func (r *redactor) content(n *node) {
 		switch key := n.keys[i]; {
 		case urlMembers[key]:
 			if kid.str != nil {
-				r.credentials(kid)
+				r.userinfo(kid)
 			} else {
 				r.content(kid)
 			}

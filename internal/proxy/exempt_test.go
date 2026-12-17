@@ -13,7 +13,7 @@ func TestHandleBody_ExemptNamesDoNotHideSecrets(t *testing.T) {
 		"source url":        {part(`{"type":"document","source":{"type":"url","url":"https://u:` + pw + `@host.example/a"}}`), pw},
 		"image_url string":  {part(`{"type":"input_image","image_url":"https://u:` + pw + `@host.example/a.png"}`), pw},
 		"image_url object":  {part(`{"type":"image_url","image_url":{"url":"https://u:` + pw + `@host.example/a.png"}}`), pw},
-		"file_uri":          {part(`{"fileData":{"fileUri":"https://host.example/f?access_token=` + pw + `"}}`), pw},
+		"file_uri":          {part(`{"fileData":{"fileUri":"https://u:` + pw + `@host.example/f"}}`), pw},
 		"string parameters": {part(`{"type":"x","parameters":"the key is ` + key + `"}`), key},
 		"string schema":     {part(`{"type":"x","schema":"the key is ` + key + `"}`), key},
 		"text format":       {part(`{"type":"x","format":"the key is ` + key + `"}`), key},
@@ -83,5 +83,25 @@ func TestHandleBody_PayloadIsNeverRewritten(t *testing.T) {
 	body := `{"messages":[{"role":"user","content":[{"inlineData":{"mimeType":"image/png","data":"` + data + `"}}]}]}`
 	if out := redactBody(t, body); out != body {
 		t.Errorf("payload was rewritten: %s", out)
+	}
+}
+
+// A fetchable URL keeps its query: a signed URL breaks if one parameter changes.
+func TestHandleBody_SignedURLsKeepQuery(t *testing.T) {
+	const pw = "Zq8wXv2LmT"
+	for _, u := range []string{
+		"https://b.s3.amazonaws.com/a.png?X-Amz-Signature=0123abcd4567ef89&X-Amz-Credential=x",
+		"https://acct.blob.core.windows.net/c/a.png?sv=2022&sig=Zq8wXv2LmTq8ZsW4yHc7NfJd1PaUo%3D",
+		"https://host.example/f?access_token=" + pw,
+		"https://host.example/f?token=" + pw,
+	} {
+		in := `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"` + u + `"}}]}]}`
+		if out := redactBody(t, in); out != in {
+			t.Errorf("rewritten: %s", out)
+		}
+	}
+	in := `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://u:` + pw + `@h.example/a.png?sig=abc"}}]}]}`
+	if out := redactBody(t, in); strings.Contains(out, pw) || !strings.Contains(out, "?sig=abc") {
+		t.Errorf("userinfo password: %s", out)
 	}
 }
