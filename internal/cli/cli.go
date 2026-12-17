@@ -53,10 +53,9 @@ func ProxyEnv(addr, caPath string, env []string, allow *proxy.Allowlist) []strin
 	}
 }
 
-// noProxy merges loopback with the entries of every NO_PROXY spelling in env,
-// without those that would exempt an allow-listed host.
+// noProxy merges the entries of every NO_PROXY spelling in env, without those that would exempt an allow-listed host.
 func noProxy(env []string, allow *proxy.Allowlist) string {
-	entries := []string{"localhost", "127.0.0.1", "::1"}
+	var entries []string
 	for _, kv := range env {
 		name, value, _ := strings.Cut(kv, "=")
 		if strings.EqualFold(name, "NO_PROXY") {

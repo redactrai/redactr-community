@@ -180,13 +180,12 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 	})
 
 	// For every request to an allow-listed host: read body → redact → rewrite if
-	// needed. Plain HTTP to other hosts passes untouched, as their tunnels do.
+	// needed. Plain HTTP to other hosts (a LAN gateway) has its JSON bodies
+	// redacted too; what cannot be inspected passes, and strict mode ignores it.
 	gp.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
 		// The URL names where the request goes; inside a tunnel the client also
 		// sets Host, which must not be able to switch inspection off.
-		if !allow.Match(req.URL.Host) && !allow.Match(req.Host) {
-			return req, nil
-		}
+		listed := allow.Match(req.URL.Host) || allow.Match(req.Host)
 		var body []byte
 		var readErr error
 		hasBody := req.Body != nil
@@ -213,9 +212,15 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 			newBody, n, skipped = bh.inspect(req.Header, body)
 		}
 		if skipped != nil {
+			if !listed { // not ours to judge: forward what we could not inspect
+				if hasBody {
+					req.Body = io.NopCloser(bytes.NewReader(body))
+				}
+				return req, nil
+			}
 			status = statusPassthrough
 			// A websocket upgrade is a GET; only a GET without a body passes.
-			if strict && (websocket || req.Method != http.MethodGet || len(body) > 0) {
+			if strict && listed && (websocket || req.Method != http.MethodGet || len(body) > 0) {
 				ctx.UserData = statusBlocked
 				return req, refuse(req, "redactr strict mode", skipped)
 			}

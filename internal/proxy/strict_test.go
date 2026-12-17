@@ -102,8 +102,8 @@ func TestE2E_Strict(t *testing.T) {
 	}
 }
 
-// Plain HTTP to a host that is not on the allowlist is not ours to refuse or
-// rewrite, also in strict mode.
+// Plain HTTP to a host that is not on the allowlist (a LAN gateway): JSON is
+// redacted, everything else passes untouched, and strict mode never refuses.
 func TestE2E_StrictIgnoresOtherHosts(t *testing.T) {
 	t.Setenv("REDACTR_STRICT", "1")
 	proxyURL := startProxy(t)
@@ -116,18 +116,27 @@ func TestE2E_StrictIgnoresOtherHosts(t *testing.T) {
 	// "localhost" reaches the upstream but is not on the allowlist.
 	target := strings.Replace(upstream.URL, "127.0.0.1", "localhost", 1)
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
-	for _, body := range []string{"a=b&password=hunter2hunter2", `{"prompt":"password=hunter2hunter2"}`} {
+	const key = "AKIAIOSFODNN7EXAMPLE"
+	for name, c := range map[string]struct{ body, want string }{
+		"form":     {"a=b&password=hunter2hunter2", "a=b&password=hunter2hunter2"},
+		"not json": {"key " + key, "key " + key},
+		"json":     {`{"prompt":"my key is ` + key + `"}`, ""},
+	} {
 		got.Store("")
-		resp, err := client.Post(target, "application/x-www-form-urlencoded", strings.NewReader(body))
+		resp, err := client.Post(target, "application/x-www-form-urlencoded", strings.NewReader(c.body))
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK || got.Load() != body {
-			t.Errorf("status %d, upstream got %q, want %q", resp.StatusCode, got.Load(), body)
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("%s: status %d", name, resp.StatusCode)
 		}
-		if s := resp.Header.Get("X-Redactr-Status"); s != "" {
-			t.Errorf("X-Redactr-Status = %q for a host that is not inspected", s)
+		g := got.Load().(string)
+		if c.want != "" && g != c.want {
+			t.Errorf("%s: upstream got %q, want %q", name, g, c.want)
+		}
+		if c.want == "" && (strings.Contains(g, key) || !strings.Contains(g, "REDACTED")) {
+			t.Errorf("%s: upstream got %q, want the key redacted", name, g)
 		}
 	}
 }

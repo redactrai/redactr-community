@@ -42,5 +42,17 @@ so on) matches it.
 - The proxy does not scan `encrypted_*`, `signature`, `*Signature`,
   `*_signature` and `reasoning_opaque` string members: a change makes the
   provider reject the request.
+- Plain-HTTP requests to hosts that are not on the allowlist (for example a LAN
+  gateway) have their JSON bodies redacted. Other bodies pass, also with
+  `REDACTR_STRICT=1`. `redactr run` and `shell` do not add a `NO_PROXY` entry for
+  loopback: a client sends `http://localhost:4000` to the proxy unless your own
+  `NO_PROXY` names it.
+- In a fetchable URL member (`image_url`, `url`, `file_uri` and so on) only the
+  password in `user:pass@host` is redacted. A secret in the query, such as
+  `sig=`, `token=` or `access_token=`, is not: a change would break a signed
+  (presigned or SAS) URL.
+- A passphrase of capitalised words and a number joined by `-` or `_`, such as
+  `Summer-Holiday-Paris-2024`, is redacted. A passphrase of lower-case words, or
+  words with `.` or `/`, is not found by the entropy rule: it reads as code.
 - Many HTTP clients (Go's `net/http` for one) never send `localhost` or loopback
   addresses to a proxy, also after `redactr allow localhost`.
