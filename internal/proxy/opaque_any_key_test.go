@@ -1,6 +1,9 @@
 package proxy
 
 import (
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"strings"
 	"testing"
@@ -14,6 +17,26 @@ func TestHandleBody_OpaqueMediaTable(t *testing.T) {
 	der := b64("\x30\x82\x04\xa4" + strings.Repeat("\x02\x01\x00\x9a\xb3\xc4\xd5\x11\x77", 150))
 	hex := strings.Repeat("9f2c4e7a1b8d3056", 75)
 	csv := b64("user,password\nbob,Zq8wXv2LmT9k\nkey,AKIAIOSFODNN7EXAMPLE\n")
+	pad := func() string {
+		b := make([]byte, 600)
+		x := uint32(12345)
+		for i := range b {
+			x = x*1664525 + 1013904223
+			b[i] = byte(x >> 24)
+		}
+		return string(b)
+	}()
+	mp3 := b64("\xff\xf3\x90\x64" + pad) // 24 kHz MPEG-2 layer III, no ID3
+	ole := b64("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + pad)
+	var gz, zp bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	w.Write([]byte(strings.Repeat(".env: AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n", 20)))
+	w.Close()
+	zw := zip.NewWriter(&zp)
+	f, _ := zw.Create("secrets.txt")
+	f.Write([]byte(strings.Repeat("password=Zq8wXv2LmT9kPb4N\n", 30)))
+	zw.Close()
+	tgz, zipb := base64.StdEncoding.EncodeToString(gz.Bytes()), base64.StdEncoding.EncodeToString(zp.Bytes())
 	msg := func(content string) string { return `{"messages":[{"role":"user","content":` + content + `}]}` }
 	use := func(in string) string { return msg(`[{"type":"tool_use","input":` + in + `}]`) }
 	for name, c := range map[string]struct {
@@ -26,6 +49,16 @@ func TestHandleBody_OpaqueMediaTable(t *testing.T) {
 		"png under any key":     {use(`{"blob":"` + png(100) + `"}`), true},
 		"png data url":          {msg(`"data:image/png;base64,` + png(100) + `"`), true},
 		"png in image_url":      {msg(`[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + png(100) + `"}}]`), true},
+		"mp3 no id3":            {use(`{"blob":"` + mp3 + `"}`), true},
+		"ole doc magic":         {use(`{"blob":"` + ole + `"}`), true},
+		"ole data url":          {msg(`"data:application/msword;base64,` + ole + `"`), true},
+		"zip declared docx":     {msg(`[{"inlineData":{"mimeType":"application/vnd.openxmlformats-officedocument.wordprocessingml.document","data":"` + zipb + strings.Repeat("AAAA", 70) + `"}}]`), true},
+		"png declared only":     {msg(`[{"inlineData":{"mimeType":"image/png","data":"` + b64(pad+pad) + `"}}]`), true},
+		"tar gz base64":         {msg(`[{"type":"tool_result","content":"` + tgz + `"}]`), false},
+		"tar gz under data":     {use(`{"data":"` + tgz + `"}`), false},
+		"zip undeclared":        {use(`{"data":"` + zipb + `"}`), false},
+		"zip text declared":     {msg(`[{"inlineData":{"mimeType":"text/csv","data":"` + zipb + `"}}]`), false},
+		"hex declared png":      {msg(`[{"inlineData":{"mimeType":"text/plain","data":"` + hex + `"}}]`), false},
 		"hex under data":        {use(`{"data":"` + hex + `"}`), false},
 		"der under image":       {use(`{"image":"` + der + `"}`), false},
 		"der under bytes":       {use(`{"bytes":"` + der + `"}`), false},

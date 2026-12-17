@@ -151,35 +151,82 @@ func isBase64(s string) bool {
 
 var urlAlphabet = strings.NewReplacer("-", "+", "_", "/")
 
-// mediaMagic holds the first bytes of media and container formats.
-var mediaMagic = []string{"\x89PNG", "\xff\xd8\xff", "GIF8", "BM", "II*\x00", "MM\x00*", "%PDF", "ID3", "\xff\xfb",
-	"OggS", "fLaC", "\x1a\x45\xdf\xa3", "PK\x03\x04", "\x1f\x8b"}
+// mediaMagic holds the first bytes of media and document containers. Archives
+// (gzip, zip) are not media: they hold files.
+var mediaMagic = []string{"\x89PNG", "\xff\xd8\xff", "GIF8", "II*\x00", "MM\x00*", "%PDF", "ID3", "OggS", "fLaC",
+	"\x1a\x45\xdf\xa3", "\xd0\xcf\x11\xe0", "\x00\x00\x01\x00", "\x00\x00\x00\x0cjP  ", "\x00\x00\x00\x0cJXL ",
+	"#!AMR", "FLV\x01", "\x30\x26\xb2\x75\x8e\x66\xcf\x11", "\x00\x00\x01\xba", "MThd", "\xff\x4f\xff\x51"}
+
+// hasMediaMagic reports media magic bytes. Short ones need a valid header after
+// them, so that a random key does not match.
+func hasMediaMagic(raw []byte) bool {
+	b := string(raw)
+	for _, m := range mediaMagic {
+		if strings.HasPrefix(b, m) {
+			return true
+		}
+	}
+	if len(raw) < 12 {
+		return false
+	}
+	switch {
+	case b[4:8] == "ftyp", b[:4] == "RIFF" && strings.Contains("WEBP WAVE AVI ", b[8:12]), b[:4] == "FORM" && (b[8:12] == "AIFF" || b[8:12] == "AIFC"):
+		return true
+	case b[0] == 'B' && b[1] == 'M' && b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0: // BMP
+		return true
+	case raw[0] == 0xff && raw[1]&0xe0 == 0xe0: // MPEG audio or ADTS frame
+		if raw[1]&0xf6 == 0xf0 { // ADTS: layer 0, sampling index below 13
+			return raw[2]>>2&0xf < 13
+		}
+		return raw[1]>>3&3 != 1 && raw[1]>>1&3 != 0 && raw[2]>>4 != 0xf && raw[2]>>2&3 != 3
+	}
+	return false
+}
+
+// isMediaMIME reports a declared type of media or of an office document.
+func isMediaMIME(t string) bool {
+	t = strings.ToLower(strings.TrimSpace(t))
+	for _, p := range []string{"image/", "audio/", "video/", "application/pdf", "application/msword",
+		"application/vnd.ms-", "application/vnd.openxmlformats-officedocument.", "application/vnd.oasis.opendocument."} {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// declaredMedia reports whether a member of obj declares a media type.
+func declaredMedia(obj *node) bool {
+	for _, k := range []string{"mime_type", "mimeType", "media_type", "format", "type"} {
+		if isMediaMIME(obj.text(k)) {
+			return true
+		}
+	}
+	return false
+}
 
 // isMediaPayload reports a whole-string base64 value (or a base64 data URL)
-// that starts with the magic bytes of media. Only that is opaque: a rule would
-// break it. Member names and media types decide nothing.
-func isMediaPayload(s string) bool {
+// that is media: it starts with media magic bytes, or a declared media type
+// (declared, or the MIME of the data URL) covers 256 characters of base64. Only
+// that is opaque: a rule would break it. Member names decide nothing.
+func isMediaPayload(s string, declared bool) bool {
 	if strings.HasPrefix(s, "data:") {
 		head, _, found := strings.Cut(s[:min(len(s), 200)], ",")
 		if !found || !strings.HasSuffix(head, ";base64") {
 			return false
 		}
+		declared = declared || isMediaMIME(strings.TrimSuffix(head[len("data:"):], ";base64"))
 		s = s[len(head)+1:]
 	}
 	if len(s) < 16 || !isBase64(s) && !isBase64(urlAlphabet.Replace(s)) {
 		return false
 	}
-	head := urlAlphabet.Replace(strings.NewReplacer("\r", "", "\n", "").Replace(s[:min(len(s), 64)]))
-	raw, _ := base64.StdEncoding.DecodeString(head[:len(head)/4*4])
-	if len(raw) >= 12 && (string(raw[4:8]) == "ftyp" || string(raw[:4]) == "RIFF" && strings.Contains("WEBP WAVE AVI ", string(raw[8:12]))) {
+	if declared && len(s) >= 256 {
 		return true
 	}
-	for _, m := range mediaMagic {
-		if strings.HasPrefix(string(raw), m) {
-			return true
-		}
-	}
-	return false
+	head := urlAlphabet.Replace(strings.NewReplacer("\r", "", "\n", "").Replace(s[:min(len(s), 64)]))
+	raw, _ := base64.StdEncoding.DecodeString(head[:len(head)/4*4])
+	return hasMediaMagic(raw)
 }
 
 // str redacts one string value. key, when set, is its member name in tool data:
@@ -187,7 +234,7 @@ func isMediaPayload(s string) bool {
 func (r *redactor) str(n *node, key string) {
 	s := *n.str
 	// Inline binary (images, audio, PDFs) cannot be scanned as text.
-	if isMediaPayload(s) {
+	if isMediaPayload(s, false) {
 		return
 	}
 	if key == "" {
@@ -200,7 +247,7 @@ func (r *redactor) str(n *node, key string) {
 // credentials redacts only certain credentials, in a value that the provider
 // reads and that other rules would break.
 func (r *redactor) credentials(n *node) {
-	if !isMediaPayload(*n.str) {
+	if !isMediaPayload(*n.str, false) {
 		r.apply(n, r.find.CredentialSpans(*n.str))
 	}
 }
@@ -210,7 +257,7 @@ func (r *redactor) credentials(n *node) {
 func (r *redactor) userinfo(n *node) {
 	u := *n.str
 	i := strings.Index(u, "://")
-	if isMediaPayload(u) {
+	if isMediaPayload(u, false) {
 		return
 	}
 	if i < 0 {
@@ -248,6 +295,9 @@ func (r *redactor) data(n *node, key string, typedParts bool) {
 	for i, kid := range n.kids {
 		if n.object {
 			key = n.keys[i]
+			if kid.str != nil && isMediaPayload(*kid.str, declaredMedia(n)) {
+				continue
+			}
 		}
 		r.data(kid, key, typedParts)
 	}
@@ -315,7 +365,11 @@ func (r *redactor) content(n *node) {
 		strings.HasPrefix(t, "reasoning."): // reasoning_details entries
 		return
 	}
+	declared := declaredMedia(n)
 	for i, kid := range n.kids {
+		if kid.str != nil && isMediaPayload(*kid.str, declared) {
+			continue
+		}
 		switch key := n.keys[i]; {
 		case urlMembers[key]:
 			if kid.str != nil {
