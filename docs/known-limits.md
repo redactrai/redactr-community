@@ -16,7 +16,7 @@ so on) matches it.
 - Database URLs with the schemes `postgresql`, `mongodb+srv`, `rediss`, `amqps`
   or `scheme+driver`, and passwords in URLs that are not `http` or `https`.
 - Passwords in `.netrc` files, and passwords given to `curl -u` or `--user`.
-- A password in prose ("the password is ...").
+- A password in prose ("the password is ...", "passcode is ..."). Only `password: ...` and `password=...` forms, with the keyword `passcode` too, are redacted.
 - Student and registration numbers.
 - A short or low-entropy session or cookie value.
 - Of a password with spaces, only the first word is redacted, also when a member
