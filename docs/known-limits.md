@@ -22,6 +22,7 @@ so on) matches it.
 - Of a password with spaces, only the first word is redacted, also when a member
   name in tool data marks it.
 - A URL password that starts with a format slot or variable, or that is only `*`.
+- A URL password that starts with digits then `/`, `?` or `#`, such as `https://deploy:7#Gx9kQ2@host.com`: the digits read as a port, so the first characters of the password leak.
 
 ## Redacted although it is not a secret
 

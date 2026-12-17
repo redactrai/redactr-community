@@ -9,7 +9,7 @@ import (
 // A whole-string base64 value under any key is opaque media (Ollama images,
 // llama.cpp multimodal_data). A base64 that decodes to a credential is not.
 func TestHandleBody_Base64UnderAnyKey(t *testing.T) {
-	img := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x89PNG\x00\xff\xfe\x01binary", 150)))
+	img := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), strings.Repeat("\x00\xff\xfe\x01binary", 150)...))
 	for name, body := range map[string]string{
 		"ollama images":  `{"model":"m","messages":[{"role":"user","content":"hi","images":["` + img + `"]}]}`,
 		"multimodal":     `{"prompt":"x","multimodal_data":["` + img + `"]}`,
@@ -57,13 +57,43 @@ func TestHandleBody_RandomKeysNotOpaque(t *testing.T) {
 }
 
 func TestHandleBody_LargeImageUntouched(t *testing.T) {
-	img := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x89PNG\x00\xff\xfe\x01binary-image", 150)))
+	img := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), strings.Repeat("\x00\xff\xfe\x01binary-image", 150)...))
 	for _, body := range []string{
 		`{"messages":[{"role":"user","content":"hi","images":["` + img + `"]}]}`,
 		`{"messages":[{"role":"user","content":[{"type":"tool_use","input":{"pic":"` + img + `"}}]}]}`,
 	} {
 		if out := redactBody(t, body); out != body {
 			t.Errorf("image rewritten: %.200s", out)
+		}
+	}
+}
+
+// Round 12: only media is opaque. Long keys and non-media data URLs are scanned.
+func TestHandleBody_OnlyMediaIsOpaque(t *testing.T) {
+	der := base64.StdEncoding.EncodeToString([]byte("\x30\x82\x04\xa4" + strings.Repeat("\x02\x01\x00\x9a\xb3\xc4\xd5\x11\x77", 150)))
+	hex := strings.Repeat("9f2c4e7a1b8d3056", 75)
+	for name, body := range map[string]string{
+		"private_key": `{"messages":[{"role":"user","content":[{"type":"tool_use","input":{"private_key":"` + der + `"}}]}]}`,
+		"pfx":         `{"messages":[{"role":"user","content":[{"type":"tool_use","input":{"pfx":"` + hex + `"}}]}]}`,
+		"result":      `{"messages":[{"role":"user","content":[{"type":"tool_result","content":"` + der + `"}]}]}`,
+		"user":        `{"messages":[{"role":"user","content":"` + hex + `"}]}`,
+		"text url":    `{"messages":[{"role":"user","content":"data:text/plain;base64,` + der + `"}]}`,
+		"json url":    `{"messages":[{"role":"user","content":"data:application/json;base64,` + der + `"}]}`,
+	} {
+		in := body
+		if out := redactBody(t, in); out == in {
+			t.Errorf("%s was not scanned", name)
+		}
+	}
+	png := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), []byte(strings.Repeat("\x00\xffabc", 120))...))
+	for name, body := range map[string]string{
+		"small images":  `{"messages":[{"role":"user","content":"x","images":["` + png + `"]}]}`,
+		"multimodal":    `{"prompt":"x","multimodal_data":["` + png + `"]}`,
+		"magic unkeyed": `{"messages":[{"role":"user","content":[{"type":"x","blob":"` + png + `"}]}]}`,
+		"image data":    `{"messages":[{"role":"user","content":"data:image/png;base64,` + png + `"}]}`,
+	} {
+		if out := redactBody(t, body); out != body {
+			t.Errorf("%s was rewritten: %.150s", name, out)
 		}
 	}
 }

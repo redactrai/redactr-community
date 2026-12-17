@@ -141,6 +141,7 @@ func TestHandleBody_DataURL(t *testing.T) {
 		"data:x;base64, " + key,
 		"data:x;base64,abcd " + key,
 		"data:text/plain;base64,\n" + key + " is my key",
+		"data:text/plain;charset=utf-8;base64," + key + "AB",
 	} {
 		if out := redactBody(t, userMsg(t, content)); strings.Contains(out, key) {
 			t.Errorf("leaked: %q -> %s", content, out)
@@ -149,7 +150,6 @@ func TestHandleBody_DataURL(t *testing.T) {
 	for _, content := range []string{
 		"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ+" + key + "AA=",
 		"data:image/png;base64,iVBORw0KGgo\r\n" + key,
-		"data:text/plain;charset=utf-8;base64," + key + "AB",
 	} {
 		body := userMsg(t, content)
 		if out := redactBody(t, body); out != body {

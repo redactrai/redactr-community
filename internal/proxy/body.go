@@ -129,14 +129,25 @@ func (r *redactor) replace(n *node, s string) {
 	r.edits = append(r.edits, edit{n.start, n.end, bytes.TrimRight(buf.Bytes(), "\n")})
 }
 
-// isBase64DataURL reports whether s is a data URL whose whole payload is base64.
+// isMediaType reports a media type: text and JSON payloads are scanned.
+func isMediaType(t string) bool {
+	t = strings.ToLower(t)
+	for _, p := range []string{"image/", "audio/", "video/", "application/pdf"} {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// isBase64DataURL reports whether s is a media data URL whose whole payload is base64.
 // The prefix alone proves nothing: plain text can follow it.
 func isBase64DataURL(s string) bool {
 	if !strings.HasPrefix(s, "data:") {
 		return false
 	}
 	head, _, found := strings.Cut(s[:min(len(s), 200)], ",")
-	if !found || !strings.HasSuffix(head, ";base64") {
+	if !found || !strings.HasSuffix(head, ";base64") || !isMediaType(head[len("data:"):]) {
 		return false
 	}
 	return isBase64(s[len(head)+1:])
@@ -166,8 +177,7 @@ func isBase64(s string) bool {
 // Media is never this short; a key or a password is.
 const (
 	minPayload    = 64
-	minOpaque     = 1024 // an unmarked value must be media-sized
-	minURLPayload = 256  // "-" and "_" also join ordinary words
+	minURLPayload = 256 // "-" and "_" also join ordinary words
 )
 
 var urlAlphabet = strings.NewReplacer("-", "+", "_", "/")
@@ -217,12 +227,33 @@ func (r *redactor) str(n *node, key string) {
 	r.apply(n, r.find.SpansKeyed(key, s))
 }
 
-// opaqueBase64 reports a whole-string base64 value under any key (Ollama
-// images, llama.cpp multimodal_data): media that a rule would break. A value that
-// decodes to text with a credential in it is not opaque.
+// mediaKeys name members that hold inline binary (Ollama images, llama.cpp
+// multimodal_data).
+var mediaKeys = map[string]bool{"data": true, "bytes": true, "images": true, "image": true,
+	"file_data": true, "multimodal_data": true, "audio": true}
+
+// hasMediaMagic reports a base64 value that starts with the magic bytes of media.
+func hasMediaMagic(s string) bool {
+	head := strings.NewReplacer("\r", "", "\n", "", "-", "+", "_", "/").Replace(s[:min(len(s), 64)])
+	head = head[:len(head)/4*4]
+	raw, err := base64.StdEncoding.DecodeString(head)
+	if err != nil || len(raw) < 12 {
+		return false
+	}
+	for _, m := range []string{"\x89PNG", "\xff\xd8\xff", "GIF8", "%PDF", "ID3", "OggS", "fLaC", "\xff\xfb", "\xff\xf3", "\x1aE\xdf\xa3"} {
+		if strings.HasPrefix(string(raw), m) {
+			return true
+		}
+	}
+	b := string(raw)
+	return b[:4] == "RIFF" && (b[8:12] == "WEBP" || b[8:12] == "WAVE" || b[8:12] == "AVI ") || b[4:8] == "ftyp"
+}
+
+// opaqueBase64 reports a whole-string base64 value that is media: it starts
+// with media magic bytes or sits under a media member name. A rule would break
+// it. A value that decodes to text with a credential in it is not opaque.
 func (r *redactor) opaqueBase64(s, key string) bool {
-	// Keys and tokens are shorter than media: only a media-sized value is opaque.
-	if len(s) < minOpaque || !isPayload(s) {
+	if !isPayload(s) || !mediaKeys[key] && !hasMediaMagic(s) {
 		return false
 	}
 	s = strings.NewReplacer("\r", "", "\n", "", "-", "+", "_", "/").Replace(s)
@@ -382,6 +413,17 @@ func (r *redactor) content(n *node) {
 		case isOpaque(key) && kid.str != nil:
 		case isMedia(n, key), key == "result" && n.text("type") == "image_generation_call":
 			r.payload(kid)
+		case mediaKeys[key] && !kid.object:
+			items := kid.kids
+			if kid.str != nil {
+				items = []*node{kid}
+			}
+			for _, item := range items {
+				if item.str != nil && r.opaqueBase64(*item.str, key) {
+					continue
+				}
+				r.content(item)
+			}
 		case (key == "variables" || key == "attributes" || key == "output") && kid.object:
 			r.data(kid, "", true)
 		case key == "arguments":
