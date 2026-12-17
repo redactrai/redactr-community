@@ -206,13 +206,10 @@ func Scan(root string, sc *scanner.RegexScanner, link func(path string)) ([]Find
 	failed := func(err error) { failures = append(failures, err) }
 	err := walk(root, func(file textFile) error {
 		text := string(file.data)
-		res, err := sc.Scan(text)
-		if err != nil {
-			return err
-		}
 		breaks := lineBreaks(text)
-		for _, f := range res.Findings {
-			out = append(out, Finding{Path: file.path, Line: sort.SearchInts(breaks, f.Start) + 1, Label: f.Label})
+		// Merged spans: one secret is one finding, as --redact counts it.
+		for _, sp := range sc.Spans(text) {
+			out = append(out, Finding{Path: file.path, Line: sort.SearchInts(breaks, sp.Start) + 1, Label: sp.Label})
 		}
 		return nil
 	}, failed, link)

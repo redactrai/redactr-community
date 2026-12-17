@@ -174,11 +174,6 @@ func hasMediaMagic(raw []byte) bool {
 		return true
 	case b[0] == 'B' && b[1] == 'M' && b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0: // BMP
 		return true
-	case raw[0] == 0xff && raw[1]&0xe0 == 0xe0: // MPEG audio or ADTS frame
-		if raw[1]&0xf6 == 0xf0 { // ADTS: layer 0, sampling index below 13
-			return raw[2]>>2&0xf < 13
-		}
-		return raw[1]>>3&3 != 1 && raw[1]>>1&3 != 0 && raw[2]>>4 != 0xf && raw[2]>>2&3 != 3
 	}
 	return false
 }
@@ -207,7 +202,8 @@ func declaredMedia(obj *node) bool {
 
 // isMediaPayload reports a whole-string base64 value (or a base64 data URL)
 // that is media: it starts with media magic bytes, or a declared media type
-// (declared, or the MIME of the data URL) covers 256 characters of base64. Only
+// (declared, or the MIME of the data URL) covers 256 characters of base64. A bare
+// MPEG or ADTS sync is too short to prove media: it needs the declared type. Only
 // that is opaque: a rule would break it. Member names decide nothing.
 func isMediaPayload(s string, declared bool) bool {
 	if strings.HasPrefix(s, "data:") {
@@ -321,7 +317,8 @@ func (r *redactor) arguments(n *node) {
 	}
 }
 
-// Members of message content that carry structure, not user text.
+// Members of message content that carry structure, not user text. A member
+// that ends in "_pointer" (asset_pointer) holds a provider id as well.
 var structural = map[string]bool{
 	"type": true, "role": true, "id": true, "name": true, "status": true,
 	"tool_use_id": true, "tool_call_id": true, "call_id": true, "file_id": true, "tool_id": true,
@@ -388,7 +385,7 @@ func (r *redactor) content(n *node) {
 			} else if kid.str != nil {
 				r.str(kid, "")
 			}
-		case structural[key]:
+		case structural[key] || strings.HasSuffix(key, "_pointer"):
 		case isOpaque(key) && kid.str != nil:
 		case (key == "variables" || key == "attributes" || key == "output") && kid.object:
 			r.data(kid, "", true)

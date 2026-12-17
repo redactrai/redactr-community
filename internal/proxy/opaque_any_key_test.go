@@ -49,7 +49,8 @@ func TestHandleBody_OpaqueMediaTable(t *testing.T) {
 		"png under any key":     {use(`{"blob":"` + png(100) + `"}`), true},
 		"png data url":          {msg(`"data:image/png;base64,` + png(100) + `"`), true},
 		"png in image_url":      {msg(`[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + png(100) + `"}}]`), true},
-		"mp3 no id3":            {use(`{"blob":"` + mp3 + `"}`), true},
+		"mp3 no id3 declared":   {msg(`[{"inlineData":{"mimeType":"audio/mpeg","data":"` + mp3 + `"}}]`), true},
+		"mp3 no id3 undeclared": {use(`{"blob":"` + mp3 + `"}`), false},
 		"ole doc magic":         {use(`{"blob":"` + ole + `"}`), true},
 		"ole data url":          {msg(`"data:application/msword;base64,` + ole + `"`), true},
 		"zip declared docx":     {msg(`[{"inlineData":{"mimeType":"application/vnd.openxmlformats-officedocument.wordprocessingml.document","data":"` + zipb + strings.Repeat("AAAA", 70) + `"}}]`), true},
@@ -107,5 +108,17 @@ func TestHandleBody_RandomKeysNotOpaque(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Provider pointers are ids: no rule runs on them. A bare MPEG sync is no proof of media.
+func TestHandleBody_PointersAndSyncTokens(t *testing.T) {
+	ptr := `{"messages":[{"role":"user","content":{"content_type":"multimodal_text","parts":[{"content_type":"image_asset_pointer","asset_pointer":"file-service://file-Zq8wXv2LmT9kPb4NcR7sYd1H","size_bytes":1}]}}]}`
+	if out := redactBody(t, ptr); out != ptr {
+		t.Errorf("pointer was rewritten: %s", out)
+	}
+	tok := `{"messages":[{"role":"user","content":"__mainK9x2Lq8ZsW4yHc7NfJd1PaUoVb5KeXi6gT0rMzAq3Wd9Yh2"}]}`
+	if out := redactBody(t, tok); out == tok {
+		t.Errorf("sync-like token was not scanned")
 	}
 }
