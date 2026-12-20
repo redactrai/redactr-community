@@ -25,28 +25,25 @@ import (
 func startProxy(t *testing.T) *url.URL {
 	t.Helper()
 
-	proxyURL, _ := startProxyIn(t, t.TempDir())
+	proxyURL, _ := startProxyIn(t, t.TempDir(), "127.0.0.1\n")
 	return proxyURL
 }
 
-// startProxyIn is startProxy with a caller-supplied home dir; it also returns
-// the CA that signs the intercepted connections.
-func startProxyIn(t *testing.T, tmp string) (*url.URL, *certgen.CA) {
+// startProxyIn is startProxy with a caller-supplied home dir and allow.txt
+// content; it also returns the CA that signs the intercepted connections.
+func startProxyIn(t *testing.T, tmp, allow string) (*url.URL, *certgen.CA) {
 	t.Helper()
 
 	// Redirect HOME so proxy's config/allowlist load from the temp dir, not the
 	// real $HOME. This avoids interference with user's ~/.redactr files.
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp) // os.UserHomeDir on Windows
-	// The test upstreams listen on 127.0.0.1: treat them as a provider. Keep an
-	// allow.txt that the caller wrote.
+	// The caller names the hosts to treat as providers.
 	if err := os.MkdirAll(config.Dir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(config.AllowPath()); os.IsNotExist(err) {
-		if err := os.WriteFile(config.AllowPath(), []byte("127.0.0.1\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(config.AllowPath(), []byte(allow), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	ca, err := certgen.LoadOrCreateCA(tmp+"/ca.pem", tmp+"/ca.key")

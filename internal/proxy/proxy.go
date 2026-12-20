@@ -312,21 +312,25 @@ func upstreamTLSConfig() *tls.Config {
 		if file == "" {
 			continue
 		}
-		b, err := os.ReadFile(file)
-		if err == nil {
-			if roots == nil {
-				if roots, err = x509.SystemCertPool(); err != nil {
-					roots = x509.NewCertPool()
-				}
-			}
-			if roots.AppendCertsFromPEM(b) {
-				continue
+		if roots == nil {
+			var err error
+			if roots, err = x509.SystemCertPool(); err != nil {
+				roots = x509.NewCertPool()
 			}
 		}
-		// Printed at startup, before any tool shares the terminal.
-		fmt.Fprintf(os.Stderr, "redactr: warning: no CA certificate read from %s file %s\n", name, file)
+		if !loadCAFile(roots, file) {
+			// Printed at startup, before any tool shares the terminal.
+			fmt.Fprintf(os.Stderr, "redactr: warning: no CA certificate read from %s file %s\n", name, file)
+		}
 	}
 	return &tls.Config{RootCAs: roots}
+}
+
+// loadCAFile adds the PEM certificates in the file to pool. It returns false
+// when the file is unreadable or holds no certificate.
+func loadCAFile(pool *x509.CertPool, path string) bool {
+	b, err := os.ReadFile(path)
+	return err == nil && pool.AppendCertsFromPEM(b)
 }
 
 // roundTrip sends an intercepted request upstream. goproxy closes the client
