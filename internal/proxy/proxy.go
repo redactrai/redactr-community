@@ -304,6 +304,9 @@ const (
 // NODE_EXTRA_CA_CERTS never, so both are added here.
 var caFileVars = []string{"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"}
 
+// systemCertPool is a variable so that a test can make it fail.
+var systemCertPool = x509.SystemCertPool
+
 // upstreamTLSConfig verifies servers against the system roots plus the files
 // named by caFileVars. It warns about a named file that adds no certificate.
 func upstreamTLSConfig() *tls.Config {
@@ -315,15 +318,21 @@ func upstreamTLSConfig() *tls.Config {
 		os.Unsetenv("SSL_CERT_FILE")
 	}
 	var roots *x509.CertPool // nil means the system roots
+	poolFailed := false
 	for _, name := range caFileVars {
 		file := os.Getenv(name)
-		if file == "" || isOwnCA(file) {
+		if file == "" || isOwnCA(file) || poolFailed {
 			continue
 		}
 		if roots == nil {
 			var err error
-			if roots, err = x509.SystemCertPool(); err != nil {
-				roots = x509.NewCertPool()
+			if roots, err = systemCertPool(); err != nil {
+				// An empty pool would trust only the extra CA. Keep Go's
+				// default verification instead and skip the extra CA.
+				roots = nil
+				poolFailed = true
+				fmt.Fprintf(os.Stderr, "redactr: warning: system certificates unavailable (%v); %s file %s not added\n", err, name, file)
+				continue
 			}
 		}
 		if !loadCAFile(roots, file) {

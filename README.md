@@ -49,7 +49,8 @@ redactr verifies the certificate of each upstream server and `https://` proxy. I
 uses its own root CA, set one of these variables to its PEM file before the proxy starts:
 - `NODE_EXTRA_CA_CERTS`: adds the certificates to the system roots.
 - `SSL_CERT_FILE`: adds the certificates to the system roots on macOS and Windows. On Linux, it
-  replaces the default system bundle file, so the file must hold all the roots that you need.
+  replaces the default system bundle file. redactr still reads the system certificate directories
+  (or `SSL_CERT_DIR`, if set), so the file need not hold every root.
 
 A certificate failure returns `502 Bad Gateway` with the cause. A proxy that already runs keeps
 the variables it started with, so restart it after a change. redactr ignores its own CA in these
