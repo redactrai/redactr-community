@@ -334,21 +334,18 @@ func upstreamTLSConfig() *tls.Config {
 		os.Unsetenv("SSL_CERT_FILE")
 	}
 	var roots *x509.CertPool // nil means the system roots
-	poolFailed := false
 	for _, name := range caFileVars {
 		file := os.Getenv(name)
-		if file == "" || isOwnCA(file) || poolFailed {
+		if file == "" || isOwnCA(file) { // redactr's own CA is no extra root
 			continue
 		}
 		if roots == nil {
 			var err error
 			if roots, err = systemCertPool(); err != nil {
 				// An empty pool would trust only the extra CA. Keep Go's
-				// default verification instead and skip the extra CA.
-				roots = nil
-				poolFailed = true
+				// default verification (roots stays nil) and add no extra CA.
 				fmt.Fprintf(os.Stderr, "redactr: warning: system certificates unavailable (%v); %s file %s not added\n", err, name, file)
-				continue
+				break
 			}
 		}
 		if !loadCAFile(roots, file) {
@@ -365,7 +362,7 @@ func isOwnCA(file string) bool {
 		return false
 	}
 	a, err1 := filepath.Abs(file)
-	b, err2 := filepath.Abs(filepath.Join(config.Dir(), "ca.pem"))
+	b, err2 := filepath.Abs(config.CAPath())
 	return err1 == nil && err2 == nil && a == b
 }
 

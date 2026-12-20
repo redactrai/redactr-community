@@ -20,18 +20,24 @@ import (
 	"testing"
 
 	"github.com/redactrai/redactr-community/internal/certgen"
+	"github.com/redactrai/redactr-community/internal/testutil"
 )
 
 // newCA makes a CA and returns it with the path of its PEM certificate file.
 func newCA(t *testing.T) (*certgen.CA, string) {
 	t.Helper()
-	dir := t.TempDir()
-	pemPath := filepath.Join(dir, "ca.pem")
-	ca, err := certgen.GenerateCA(pemPath, filepath.Join(dir, "ca.key"))
-	if err != nil {
-		t.Fatalf("GenerateCA: %v", err)
-	}
-	return ca, pemPath
+	return testutil.GenCA(t, t.TempDir())
+}
+
+// mitmClient returns a client that uses the proxy and trusts its MITM CA.
+func mitmClient(proxyURL *url.URL, mitmCA *certgen.CA) *http.Client {
+	roots := x509.NewCertPool()
+	roots.AddCert(mitmCA.Cert)
+	return &http.Client{Transport: &http.Transport{
+		Proxy:             http.ProxyURL(proxyURL),
+		TLSClientConfig:   &tls.Config{RootCAs: roots},
+		DisableKeepAlives: true,
+	}}
 }
 
 // trustViaEnv points the variable env at the CA certificate file path.
@@ -108,13 +114,7 @@ func TestUpstreamTLSVerification(t *testing.T) {
 			var hits atomic.Int32
 			upstream := tlsServer(t, issuer, tc.certName, &hits)
 
-			roots := x509.NewCertPool()
-			roots.AddCert(mitmCA.Cert)
-			client := &http.Client{Transport: &http.Transport{
-				Proxy:             http.ProxyURL(proxyURL),
-				TLSClientConfig:   &tls.Config{RootCAs: roots},
-				DisableKeepAlives: true,
-			}}
+			client := mitmClient(proxyURL, mitmCA)
 
 			doReq := func(websocket bool) (status int, stamp, reply string, err error) {
 				method, body := http.MethodPost, io.Reader(strings.NewReader("marker-body"))
@@ -217,17 +217,7 @@ func TestUnreadableCAFileWarnsOnce(t *testing.T) {
 	t.Setenv("SSL_CERT_FILE", missing)
 	t.Setenv("NODE_EXTRA_CA_CERTS", empty)
 
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := os.Stderr
-	os.Stderr = w
-	defer func() { os.Stderr = old }()
-	startProxy(t)
-	os.Stderr = old
-	w.Close()
-	out, _ := io.ReadAll(r)
+	out := testutil.CaptureStderr(t, func() { startProxy(t) })
 
 	for _, want := range []string{"SSL_CERT_FILE", missing, "NODE_EXTRA_CA_CERTS", empty} {
 		if n := strings.Count(string(out), want); n != 1 {
@@ -240,16 +230,7 @@ func TestUnreadableCAFileWarnsOnce(t *testing.T) {
 // shell give it to child processes.
 func ownCA(t *testing.T, home string) (*certgen.CA, string) {
 	t.Helper()
-	dir := filepath.Join(home, ".redactr")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "ca.pem")
-	ca, err := certgen.GenerateCA(path, filepath.Join(dir, "ca.key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ca, path
+	return testutil.GenCA(t, filepath.Join(home, ".redactr"))
 }
 
 // upstreamStatus sends one request through a new proxy to a server signed by
@@ -259,14 +240,7 @@ func upstreamStatus(t *testing.T, home string, issuer *certgen.CA) int {
 	proxyURL, mitmCA := startProxyIn(t, home, "localhost\n")
 	var hits atomic.Int32
 	upstream := tlsServer(t, issuer, "localhost", &hits)
-	roots := x509.NewCertPool()
-	roots.AddCert(mitmCA.Cert)
-	client := &http.Client{Transport: &http.Transport{
-		Proxy:             http.ProxyURL(proxyURL),
-		TLSClientConfig:   &tls.Config{RootCAs: roots},
-		DisableKeepAlives: true,
-	}}
-	resp, err := client.Get(localhostURL(t, upstream) + "/")
+	resp, err := mitmClient(proxyURL, mitmCA).Get(localhostURL(t, upstream) + "/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,18 +282,8 @@ func TestOwnCAInEnvDoesNotWarn(t *testing.T) {
 	home := t.TempDir()
 	_, ownPath := ownCA(t, home)
 	t.Setenv("SSL_CERT_FILE", ownPath)
-	t.Setenv("NODE_EXTRA_CA_CERTS", filepath.Join(filepath.Dir(ownPath), ".", "ca.pem"))
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := os.Stderr
-	os.Stderr = w
-	defer func() { os.Stderr = old }()
-	startProxyIn(t, home, "")
-	os.Stderr = old
-	w.Close()
-	if out, _ := io.ReadAll(r); strings.Contains(string(out), "warning") {
+	t.Setenv("NODE_EXTRA_CA_CERTS", filepath.Join(filepath.Dir(ownPath), ".", filepath.Base(ownPath)))
+	if out := testutil.CaptureStderr(t, func() { startProxyIn(t, home, "") }); strings.Contains(out, "warning") {
 		t.Errorf("want no warning, got %q", out)
 	}
 }

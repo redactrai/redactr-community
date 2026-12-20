@@ -40,8 +40,7 @@ const telemetryEndpoint = "https://t.redactrai.com/beat"
 const proxyHostPort = "127.0.0.1:8080"
 
 func caPaths() (string, string) {
-	d := config.Dir()
-	return filepath.Join(d, "ca.pem"), filepath.Join(d, "ca.key")
+	return config.CAPath(), config.CAKeyPath()
 }
 
 func main() {
@@ -267,12 +266,18 @@ func splitEnv(args []string) (env, rest []string) {
 	return args[:n:n], args[n:]
 }
 
-// trimDashes drops one leading "--": `redactr run -- cmd` names cmd as the program.
-func trimDashes(args []string) []string {
-	if len(args) > 0 && args[0] == "--" {
-		return args[1:]
+// parseRunArgs splits the arguments of `redactr run` into leading VAR=value
+// pairs and the command. One "--" before or after the pairs is dropped:
+// `redactr run -- cmd` names cmd as the program.
+func parseRunArgs(args []string) (env, rest []string) {
+	trim := func(a []string) []string {
+		if len(a) > 0 && a[0] == "--" {
+			return a[1:]
+		}
+		return a
 	}
-	return args
+	env, rest = splitEnv(trim(args))
+	return env, trim(rest)
 }
 
 // runRun ensures the proxy is up, then launches the given command in a shell that
@@ -280,8 +285,7 @@ func trimDashes(args []string) []string {
 // For GUI tools, it prints an informational note instead of injecting proxy env
 // (GUI apps cannot inherit terminal env vars; the system proxy daemon protects them).
 func runRun(args []string) {
-	env, args := splitEnv(trimDashes(args))
-	args = trimDashes(args)
+	env, args := parseRunArgs(args)
 	if len(args) == 0 {
 		fmt.Println("usage: redactr run <command> [args...]    e.g. redactr run claude")
 		return

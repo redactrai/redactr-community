@@ -197,10 +197,11 @@ var mediaFormats = map[string]bool{"mp3": true, "wav": true, "aac": true, "flac"
 
 // declaredMedia reports whether a member of obj declares a media type.
 func declaredMedia(obj *node) bool {
-	if mediaFormats[strings.ToLower(obj.text("format"))] {
+	// "format" holds a bare name ("mp3") or a MIME type, by provider.
+	if f := obj.text("format"); mediaFormats[strings.ToLower(f)] || isMediaMIME(f) {
 		return true
 	}
-	for _, k := range []string{"mime_type", "mimeType", "media_type", "format", "type"} {
+	for _, k := range []string{"mime_type", "mimeType", "media_type", "type"} {
 		if isMediaMIME(obj.text(k)) {
 			return true
 		}
@@ -296,12 +297,17 @@ func (r *redactor) data(n *node, key string, typedParts bool) {
 			return
 		}
 	}
-	declared := n.object && declaredMedia(n)
+	known, declared := false, false // declared is computed at the first string member
 	for i, kid := range n.kids {
 		if n.object {
 			key = n.keys[i]
-			if kid.str != nil && isMediaPayload(*kid.str, declared) {
-				continue
+			if kid.str != nil {
+				if !known {
+					known, declared = true, declaredMedia(n)
+				}
+				if isMediaPayload(*kid.str, declared) {
+					continue
+				}
 			}
 		}
 		r.data(kid, key, typedParts)

@@ -1,12 +1,13 @@
 package main
 
 import (
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/redactrai/redactr-community/internal/testutil"
 )
 
 // Separate arguments reach the program as they are; one string is a shell line.
@@ -59,18 +60,9 @@ func TestRunScanWarnsOnSkippedLinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "out")); err != nil {
 		t.Skip("symlinks unavailable")
 	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, stderr := os.Stdout, os.Stderr
-	os.Stdout, os.Stderr = w, w
-	runScan([]string{root}) // a failure would end the test binary
-	os.Stdout, os.Stderr = stdout, stderr
-	w.Close()
-	out, _ := io.ReadAll(r)
+	out := testutil.CaptureStderr(t, func() { runScan([]string{root}) }) // a failure would end the test binary
 	for _, want := range []string{"warning: " + filepath.Join(root, "out") + ":", "no secrets found; 1 item(s) not read."} {
-		if !strings.Contains(string(out), want) {
+		if !strings.Contains(out, want) {
 			t.Errorf("output %q lacks %q", out, want)
 		}
 	}
@@ -82,17 +74,8 @@ func TestRunScanWarnsOnBigFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "big.txt"), []byte(strings.Repeat("hello world\n", 6<<20/12)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, stderr := os.Stdout, os.Stderr
-	os.Stdout, os.Stderr = w, w
-	runScan([]string{root}) // a failure would end the test binary
-	os.Stdout, os.Stderr = stdout, stderr
-	w.Close()
-	out, _ := io.ReadAll(r)
-	if !strings.Contains(string(out), "warning: ") || !strings.Contains(string(out), "larger than") {
+	out := testutil.CaptureStderr(t, func() { runScan([]string{root}) }) // a failure would end the test binary
+	if !strings.Contains(out, "warning: ") || !strings.Contains(out, "larger than") {
 		t.Errorf("output %q lacks the warning", out)
 	}
 }

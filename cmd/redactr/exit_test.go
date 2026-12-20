@@ -45,13 +45,12 @@ func TestRunDashDash(t *testing.T) {
 	}
 	t.Setenv("SHELL", "/bin/sh")
 	for _, in := range [][]string{{"--", "sh", "-c", "exit 3"}, {"sh", "-c", "exit 3"}, {"X=1", "--", "sh", "-c", "exit 3"}} {
-		_, args := splitEnv(trimDashes(in))
-		args = trimDashes(args)
+		_, args := parseRunArgs(in)
 		if got := runShellCommand(os.Environ(), args...); got != 3 {
 			t.Errorf("%q: exit code %d, want 3 (args %q)", in, got, args)
 		}
 	}
-	if got := trimDashes([]string{"--", "--", "x"}); !reflect.DeepEqual(got, []string{"--", "x"}) {
-		t.Errorf("only one -- is dropped: %q", got)
+	if _, got := parseRunArgs([]string{"--", "--", "x"}); !reflect.DeepEqual(got, []string{"x"}) {
+		t.Errorf("both -- are dropped around no pairs: %q", got)
 	}
 }
