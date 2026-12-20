@@ -52,7 +52,9 @@ uses its own root CA, set one of these variables to its PEM file before the prox
   replaces the default system bundle file, so the file must hold all the roots that you need.
 
 A certificate failure returns `502 Bad Gateway` with the cause. A proxy that already runs keeps
-the variables it started with, so restart it after a change.
+the variables it started with, so restart it after a change. redactr ignores its own CA in these
+variables. Other upstream errors (a non-certificate error or a failed TLS handshake) still drop
+the connection without a 502.
 
 ## Privacy
 Your code, traffic, and redacted values **never** leave your machine. The only thing that

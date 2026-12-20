@@ -235,3 +235,91 @@ func TestUnreadableCAFileWarnsOnce(t *testing.T) {
 		}
 	}
 }
+
+// ownCA makes redactr's own CA at HOME/.redactr/ca.pem, as redactr run and
+// shell give it to child processes.
+func ownCA(t *testing.T, home string) (*certgen.CA, string) {
+	t.Helper()
+	dir := filepath.Join(home, ".redactr")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "ca.pem")
+	ca, err := certgen.GenerateCA(path, filepath.Join(dir, "ca.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ca, path
+}
+
+// upstreamStatus sends one request through a new proxy to a server signed by
+// issuer and returns the HTTP status.
+func upstreamStatus(t *testing.T, home string, issuer *certgen.CA) int {
+	t.Helper()
+	proxyURL, mitmCA := startProxyIn(t, home, "localhost\n")
+	var hits atomic.Int32
+	upstream := tlsServer(t, issuer, "localhost", &hits)
+	roots := x509.NewCertPool()
+	roots.AddCert(mitmCA.Cert)
+	client := &http.Client{Transport: &http.Transport{
+		Proxy:             http.ProxyURL(proxyURL),
+		TLSClientConfig:   &tls.Config{RootCAs: roots},
+		DisableKeepAlives: true,
+	}}
+	resp, err := client.Get(localhostURL(t, upstream) + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestOwnCAInEnvIsIgnored(t *testing.T) {
+	home := t.TempDir()
+	own, ownPath := ownCA(t, home)
+	corp, corpPath := newCA(t)
+	cases := []struct {
+		name, ssl, node string
+		issuer          *certgen.CA
+		want            int
+	}{
+		{"own CA only is not a root", ownPath, ownPath, own, http.StatusBadGateway},
+		{"corporate CA in NODE_EXTRA_CA_CERTS", ownPath, corpPath, corp, http.StatusTeapot},
+		{"corporate CA in SSL_CERT_FILE", corpPath, ownPath, corp, http.StatusTeapot},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SSL_CERT_FILE", tc.ssl)
+			t.Setenv("NODE_EXTRA_CA_CERTS", tc.node)
+			if got := upstreamStatus(t, home, tc.issuer); got != tc.want {
+				t.Errorf("want status %d, got %d", tc.want, got)
+			}
+			if tc.ssl == ownPath && os.Getenv("SSL_CERT_FILE") != "" {
+				t.Error("want SSL_CERT_FILE unset when it names redactr's own CA")
+			}
+			if tc.ssl == corpPath && os.Getenv("SSL_CERT_FILE") != corpPath {
+				t.Error("want a user SSL_CERT_FILE kept")
+			}
+		})
+	}
+}
+
+func TestOwnCAInEnvDoesNotWarn(t *testing.T) {
+	home := t.TempDir()
+	_, ownPath := ownCA(t, home)
+	t.Setenv("SSL_CERT_FILE", ownPath)
+	t.Setenv("NODE_EXTRA_CA_CERTS", filepath.Join(filepath.Dir(ownPath), ".", "ca.pem"))
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	defer func() { os.Stderr = old }()
+	startProxyIn(t, home, "")
+	os.Stderr = old
+	w.Close()
+	if out, _ := io.ReadAll(r); strings.Contains(string(out), "warning") {
+		t.Errorf("want no warning, got %q", out)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -306,10 +307,17 @@ var caFileVars = []string{"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"}
 // upstreamTLSConfig verifies servers against the system roots plus the files
 // named by caFileVars. It warns about a named file that adds no certificate.
 func upstreamTLSConfig() *tls.Config {
+	// redactr run and shell point these variables at redactr's own CA. A proxy
+	// started in such an environment must not trust only that CA. Go reads
+	// SSL_CERT_FILE for its system roots on Linux and caches them on first use,
+	// so unset the variable before anything loads the system pool.
+	if isOwnCA(os.Getenv("SSL_CERT_FILE")) {
+		os.Unsetenv("SSL_CERT_FILE")
+	}
 	var roots *x509.CertPool // nil means the system roots
 	for _, name := range caFileVars {
 		file := os.Getenv(name)
-		if file == "" {
+		if file == "" || isOwnCA(file) {
 			continue
 		}
 		if roots == nil {
@@ -324,6 +332,16 @@ func upstreamTLSConfig() *tls.Config {
 		}
 	}
 	return &tls.Config{RootCAs: roots}
+}
+
+// isOwnCA reports whether file is redactr's own CA certificate file.
+func isOwnCA(file string) bool {
+	if file == "" {
+		return false
+	}
+	a, err1 := filepath.Abs(file)
+	b, err2 := filepath.Abs(filepath.Join(config.Dir(), "ca.pem"))
+	return err1 == nil && err2 == nil && a == b
 }
 
 // loadCAFile adds the PEM certificates in the file to pool. It returns false
