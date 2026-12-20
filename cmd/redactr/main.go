@@ -267,12 +267,21 @@ func splitEnv(args []string) (env, rest []string) {
 	return args[:n:n], args[n:]
 }
 
+// trimDashes drops one leading "--": `redactr run -- cmd` names cmd as the program.
+func trimDashes(args []string) []string {
+	if len(args) > 0 && args[0] == "--" {
+		return args[1:]
+	}
+	return args
+}
+
 // runRun ensures the proxy is up, then launches the given command in a shell that
 // already carries the proxy environment (e.g. `redactr run claude`).
 // For GUI tools, it prints an informational note instead of injecting proxy env
 // (GUI apps cannot inherit terminal env vars; the system proxy daemon protects them).
 func runRun(args []string) {
-	env, args := splitEnv(args)
+	env, args := splitEnv(trimDashes(args))
+	args = trimDashes(args)
 	if len(args) == 0 {
 		fmt.Println("usage: redactr run <command> [args...]    e.g. redactr run claude")
 		return

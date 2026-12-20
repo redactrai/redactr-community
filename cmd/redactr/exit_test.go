@@ -37,3 +37,21 @@ func TestSplitEnv(t *testing.T) {
 		}
 	}
 }
+
+// `run -- cmd` and `run cmd` start the same program, and the exit code returns.
+func TestRunDashDash(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	t.Setenv("SHELL", "/bin/sh")
+	for _, in := range [][]string{{"--", "sh", "-c", "exit 3"}, {"sh", "-c", "exit 3"}, {"X=1", "--", "sh", "-c", "exit 3"}} {
+		_, args := splitEnv(trimDashes(in))
+		args = trimDashes(args)
+		if got := runShellCommand(os.Environ(), args...); got != 3 {
+			t.Errorf("%q: exit code %d, want 3 (args %q)", in, got, args)
+		}
+	}
+	if got := trimDashes([]string{"--", "--", "x"}); !reflect.DeepEqual(got, []string{"--", "x"}) {
+		t.Errorf("only one -- is dropped: %q", got)
+	}
+}
