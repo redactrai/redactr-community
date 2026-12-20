@@ -46,6 +46,19 @@ On **Windows or Linux** (or to install manually on macOS), grab a binary for you
 
 Set `REDACTR_STRICT=1` where the proxy starts to refuse (HTTP 403) requests to allow-listed hosts that it cannot inspect (unknown encoding, non-JSON, multipart, WebSocket) instead of passing them through. Plain-HTTP requests to other hosts have their JSON bodies redacted; the proxy never refuses them. With `REDACTR_STRICT=1` set, `run`, `shell` and `enable` do not use a running proxy that is not strict.
 
+## Corporate root CAs
+redactr verifies the certificate of each upstream server and `https://` proxy. If your network
+uses its own root CA, set one of these variables to its PEM file before the proxy starts:
+- `NODE_EXTRA_CA_CERTS`: adds the certificates to the system roots.
+- `SSL_CERT_FILE`: adds the certificates to the system roots on macOS and Windows. On Linux, it
+  replaces the default system bundle file. redactr still reads the system certificate directories
+  (or `SSL_CERT_DIR`, if set), so the file need not hold every root.
+
+A certificate failure returns `502 Bad Gateway` with the cause. A proxy that already runs keeps
+the variables it started with, so restart it after a change. redactr ignores its own CA in these
+variables. Other upstream errors (a non-certificate error or a failed TLS handshake) still drop
+the connection without a 502.
+
 ## Privacy
 Your code, traffic, and redacted values **never** leave your machine. The only thing that
 can leave is **opt-in, anonymous** telemetry (off by default): a random session id, app

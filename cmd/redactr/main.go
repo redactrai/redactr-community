@@ -464,19 +464,15 @@ func runDoctor() {
 	fmt.Println("live interception probe:")
 	for _, host := range []string{"api.anthropic.com", "api.openai.com"} {
 		target := "https://" + host + "/"
-		req, _ := http.NewRequest(http.MethodHead, target, nil)
+		// GET, not HEAD: the cause of a proxy-made 502 is in the body.
+		req, _ := http.NewRequest(http.MethodGet, target, nil)
 		resp, err := client.Do(req)
 		if err != nil {
 			fmt.Printf("  %-30s could not verify (offline?): %v\n", host, err)
 			continue
 		}
+		fmt.Printf("  %-30s %s\n", host, probeResult(resp))
 		_ = resp.Body.Close()
-		hdr := resp.Header.Get("X-Redactr-Status")
-		if hdr != "" {
-			fmt.Printf("  %-30s intercepted ✓ (X-Redactr-Status: %s)\n", host, hdr)
-		} else {
-			fmt.Printf("  %-30s reached but header absent\n", host)
-		}
 	}
 }
 
@@ -486,6 +482,21 @@ func warnLink(path string) {
 		return
 	}
 	fmt.Fprintf(os.Stderr, "warning: %s: symlink not followed: not inspected\n", path)
+}
+
+// probeResult describes the reply to a doctor probe. The proxy stamps every
+// forwarded response, so a 502 without the header is the proxy's own failure
+// reply, with the cause on its first line.
+func probeResult(resp *http.Response) string {
+	if hdr := resp.Header.Get("X-Redactr-Status"); hdr != "" {
+		return fmt.Sprintf("intercepted ✓ (X-Redactr-Status: %s)", hdr)
+	}
+	if resp.StatusCode == http.StatusBadGateway {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		cause, _, _ := strings.Cut(string(b), "\n")
+		return "FAILED ✗ (502): " + cause
+	}
+	return "reached but header absent"
 }
 
 // runScan walks the given paths (default: ".") looking for secrets. With --redact
