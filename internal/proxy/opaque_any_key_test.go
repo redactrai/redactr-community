@@ -160,7 +160,7 @@ func TestHandleBody_ManyMembersIsFast(t *testing.T) {
 	b.WriteString(`,"key":"AKIAIOSFODNN7EXAMPLE"}}]}]}`)
 	start := time.Now()
 	out := redactBody(t, b.String())
-	if d := time.Since(start); d > time.Second {
+	if d := time.Since(start); d > manyMembersBound {
 		t.Errorf("took %v", d)
 	}
 	if strings.Contains(out, "AKIAIOSFODNN7EXAMPLE") || !strings.Contains(out, `"k29999":"v29999"`) {
