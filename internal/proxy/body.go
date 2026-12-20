@@ -296,10 +296,11 @@ func (r *redactor) data(n *node, key string, typedParts bool) {
 			return
 		}
 	}
+	declared := n.object && declaredMedia(n)
 	for i, kid := range n.kids {
 		if n.object {
 			key = n.keys[i]
-			if kid.str != nil && isMediaPayload(*kid.str, declaredMedia(n)) {
+			if kid.str != nil && isMediaPayload(*kid.str, declared) {
 				continue
 			}
 		}

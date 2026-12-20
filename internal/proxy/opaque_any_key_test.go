@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Only a whole-string base64 that starts with media magic bytes is opaque.
@@ -142,5 +144,26 @@ func TestHandleBody_BareFormatDeclaresMedia(t *testing.T) {
 		if out := redactBody(t, body); (out == body) != keep {
 			t.Errorf("format %q: kept=%v, want %v", format, out == body, keep)
 		}
+	}
+}
+
+// An object with many string members is scanned in linear time.
+func TestHandleBody_ManyMembersIsFast(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`{"messages":[{"role":"user","content":[{"type":"tool_use","input":{`)
+	for i := 0; i < 30000; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `"k%d":"v%d"`, i, i)
+	}
+	b.WriteString(`,"key":"AKIAIOSFODNN7EXAMPLE"}}]}]}`)
+	start := time.Now()
+	out := redactBody(t, b.String())
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("took %v", d)
+	}
+	if strings.Contains(out, "AKIAIOSFODNN7EXAMPLE") || !strings.Contains(out, `"k29999":"v29999"`) {
+		t.Errorf("result changed")
 	}
 }
