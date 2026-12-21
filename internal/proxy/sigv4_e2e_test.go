@@ -8,9 +8,10 @@ import (
 	"testing"
 )
 
-// A SigV4 request covers its body with a hash: a redaction breaks the signature
-// (403). The body goes through unchanged and the request counts as not inspected.
-func TestE2E_SigV4BodyIsNotChanged(t *testing.T) {
+// A SigV4 signature header on a host that is not AWS gives no exemption: the
+// body is redacted and the signature header stays as sent. (The passthrough for
+// AWS hosts is covered by TestSigV4OnlyOnAWSHosts: the test cannot reach AWS.)
+func TestE2E_SigV4OnNonAWSHostIsRedacted(t *testing.T) {
 	proxyURL := startProxy(t)
 	var got string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -40,11 +41,11 @@ func TestE2E_SigV4BodyIsNotChanged(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		resp.Body.Close()
-		if got != body {
-			t.Errorf("%s: body changed: %s", name, got)
+		if strings.Contains(got, "leak@example.com") {
+			t.Errorf("%s: body not redacted: %s", name, got)
 		}
-		if s := resp.Header.Get("X-Redactr-Status"); s != "passthrough" {
-			t.Errorf("%s: status %q, want passthrough", name, s)
+		if s := resp.Header.Get("X-Redactr-Status"); s != "full" {
+			t.Errorf("%s: status %q, want full", name, s)
 		}
 	}
 }

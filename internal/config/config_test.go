@@ -68,3 +68,20 @@ func TestTightenFixesExistingInstall(t *testing.T) {
 		}
 	}
 }
+
+func TestTightenSkipsSymlinkedDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	shared := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(home, ".redactr")); err != nil {
+		t.Skip("symlink:", err)
+	}
+	Tighten()
+	if fi, _ := os.Stat(shared); fi.Mode().Perm() != 0o755 {
+		t.Errorf("shared dir mode changed to %v", fi.Mode().Perm())
+	}
+}

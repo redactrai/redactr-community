@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -84,7 +85,21 @@ func splitMediaType(ct string) (string, map[string]string) {
 	if params == nil {
 		params = map[string]string{}
 	}
+	if err != nil && params["boundary"] == "" && strings.HasPrefix(mt, "multipart/") {
+		// A stray parameter must not hide the boundary: the body would pass unscanned.
+		for _, p := range strings.Split(ct, ";")[1:] {
+			if k, v, ok := strings.Cut(p, "="); ok && strings.EqualFold(strings.TrimSpace(k), "boundary") {
+				params["boundary"] = strings.Trim(strings.TrimSpace(v), `"`)
+			}
+		}
+	}
 	return mt, params
+}
+
+// looksJSON reports a body that starts like JSON and parses as JSON.
+func looksJSON(text string) bool {
+	t := strings.TrimSpace(text)
+	return (strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")) && json.Valid([]byte(t))
 }
 
 func isJSONType(mt string) bool {
@@ -156,8 +171,10 @@ func (h *bodyHandler) inspectPlain(plain []byte, mt, charset, boundary string, d
 	var n int
 	var incomplete error // the body was scanned as text but is not what it claims
 	switch {
-	case mt == "application/x-www-form-urlencoded":
+	case mt == "application/x-www-form-urlencoded" && !looksJSON(text):
 		out, n = h.form(text)
+	case mt == "application/x-www-form-urlencoded": // curl -d labels JSON as a form
+		out, n, incomplete = h.jsonOrText(text)
 	case isJSONType(mt):
 		out, n, incomplete = h.jsonOrText(text)
 	case isTextType(mt):

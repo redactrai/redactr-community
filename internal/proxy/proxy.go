@@ -218,6 +218,9 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 		case signed:
 			// The signature covers the body hash: a redaction would give a 403.
 			skipped = errors.New("SigV4-signed request: not changed")
+			if hasBody && len(body) > 0 {
+				log.Printf("redactr: warning: SigV4-signed body to %s passes unredacted", req.URL.Host)
+			}
 		default:
 			if listed {
 				newBody, n, skipped = bh.inspect(req.Header, body)
@@ -322,8 +325,28 @@ func (p *Proxy) Addr() string {
 	return p.listener.Addr().String()
 }
 
-// sigV4Signed reports an AWS Signature V4 request, in a header or in the query.
+// awsHost reports amazonaws.com or a subdomain of it (Bedrock runtime, agent
+// runtime and FIPS endpoints included). A port is ignored.
+func awsHost(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	return host == "amazonaws.com" || strings.HasSuffix(host, ".amazonaws.com")
+}
+
+// sigV4Signed reports an AWS Signature V4 request to an AWS host, signed in a
+// header or in the query. The URL names the host: the Host header is the client's
+// word and must not switch inspection off. Elsewhere a signature header is
+// scanned like any other header and left as it is.
 func sigV4Signed(req *http.Request) bool {
+	host := req.Host
+	if req.URL != nil && req.URL.Host != "" {
+		host = req.URL.Host
+	}
+	if !awsHost(host) {
+		return false
+	}
 	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(req.Header.Get("Authorization"))), "AWS4-HMAC-SHA256") {
 		return true
 	}

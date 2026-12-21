@@ -73,6 +73,10 @@ func EnsureDir() error {
 	if err := os.MkdirAll(Dir(), 0o700); err != nil {
 		return err
 	}
+	// Chmod follows a symlink: a linked dir may be shared, so leave it alone.
+	if fi, err := os.Lstat(Dir()); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
 	return os.Chmod(Dir(), 0o700)
 }
 
