@@ -120,12 +120,16 @@ func fakeMediaText(b []byte) bool {
 // inspectPlain scans a decoded body by its media type.
 func (h *bodyHandler) inspectPlain(plain []byte, mt, charset, boundary string, depth int) ([]byte, int, error) {
 	if fakeMediaText(plain) && !strings.HasPrefix(mt, "multipart/") {
-		// The magic bytes are not valid UTF-8: scan the text as it is, with the
-		// magic replaced. A body that changes is sent with the replacement.
+		// Scan the text with the first 8 bytes replaced, so the magic does not
+		// match again. Valid UTF-8 in those bytes is put back in the output.
+		head := plain[:min(8, len(plain))]
 		text := []byte("\uFFFD" + strings.ToValidUTF8(string(plain[min(8, len(plain)):]), "\uFFFD"))
 		out, n, err := h.inspectPlain(text, mt, charset, boundary, depth)
 		if n == 0 {
 			return plain, 0, err
+		}
+		if utf8.Valid(head) && bytes.HasPrefix(out, []byte("\uFFFD")) {
+			out = append(append([]byte{}, head...), out[len("\uFFFD"):]...)
 		}
 		return out, n, errors.Join(err, errors.New("media magic without a media structure: scanned as text"))
 	}

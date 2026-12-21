@@ -93,12 +93,11 @@ func readServiceState(svc string) (serviceState, error) {
 	ss.HTTPEnabled, ss.HTTPHost, ss.HTTPPort = parseProxyOutput(string(httpOut))
 
 	// The bypass list is user data: setOS overwrites it, so save it.
-	bypassOut, err := runNS("-getproxybypassdomains", svc)
-	if err != nil {
-		return ss, fmt.Errorf("getproxybypassdomains %q: %w", svc, err)
+	// A failed read leaves BypassSaved false: the proxy still sets and reverts.
+	if bypassOut, err := runNS("-getproxybypassdomains", svc); err == nil {
+		ss.BypassDomains = parseBypassOutput(string(bypassOut))
+		ss.BypassSaved = true
 	}
-	ss.BypassDomains = parseBypassOutput(string(bypassOut))
-	ss.BypassSaved = true
 
 	return ss, nil
 }

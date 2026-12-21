@@ -838,6 +838,13 @@ var skippedMembers = map[string]bool{
 	"model_version": true, "modelVersion": true, "responseId": true,
 }
 
+// modelListMembers hold lists of model names. Their strings lose only credentials.
+var modelListMembers = map[string]bool{
+	"models": true, "fallbacks": true, "fallback_models": true, "model_list": true,
+	"allowed_models": true, "fallback_model": true, "fallbackModels": true, "allowedModels": true,
+	"modelList": true, "model_ids": true, "modelIds": true,
+}
+
 // idMembers hold identifiers and free-form metadata. A value that has the shape
 // of an id passes: a rewrite would break attribution or the lookup. Any other
 // value (an email, a sentence) is scanned in full.
@@ -935,6 +942,8 @@ func (r *redactor) request(n *node, top bool) {
 		case key == "body" && kid.object: // a wrapped batch item: {"custom_id": ..., "body": {...}}
 			r.request(kid, false)
 		case skippedMembers[key] || isOpaque(key) || oauthMembers[strings.ToLower(key)]:
+		case modelListMembers[key]:
+			r.credWalk(kid, key)
 		case idMembers[key], idSuffix(key) && !r.credOnly:
 			if r.credOnly {
 				r.credWalk(kid, key)

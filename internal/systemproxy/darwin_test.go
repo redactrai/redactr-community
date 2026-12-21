@@ -3,6 +3,7 @@
 package systemproxy
 
 import (
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -98,5 +99,36 @@ func TestOldSnapshotLeavesBypassAlone(t *testing.T) {
 		if strings.HasPrefix(c, "-setproxybypassdomains") {
 			t.Errorf("unexpected call %q", c)
 		}
+	}
+}
+
+type failBypassNS struct{ fakeNS }
+
+func (f *failBypassNS) run(args ...string) ([]byte, error) {
+	if args[0] == "-getproxybypassdomains" {
+		f.calls = append(f.calls, strings.Join(args, " "))
+		return nil, errors.New("exit status 1")
+	}
+	return f.fakeNS.run(args...)
+}
+
+func TestBypassReadFailureDoesNotAbort(t *testing.T) {
+	f := &failBypassNS{}
+	old := runNS
+	runNS = f.run
+	t.Cleanup(func() { runNS = old })
+	st := filepath.Join(t.TempDir(), "state.json")
+	if err := setOS("127.0.0.1", 8080, st); err != nil {
+		t.Fatal(err)
+	}
+	if !f.has("-setwebproxy Wi-Fi 127.0.0.1 8080") {
+		t.Errorf("proxy not set; calls: %q", f.calls)
+	}
+	snap, err := loadState(st)
+	if err != nil || snap.Services[0].BypassSaved {
+		t.Fatalf("snapshot %+v err %v", snap, err)
+	}
+	if err := revertOS(st); err != nil {
+		t.Fatal(err)
 	}
 }
