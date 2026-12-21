@@ -151,3 +151,25 @@ func TestReview_ExemptsGlobTail(t *testing.T) {
 		}
 	}
 }
+
+func TestReview_FormOAuthAndBadEscapes(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	jwt := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+	form := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
+	for _, body := range []string{"assertion=" + jwt, "refresh_token=Zq8wXv2LmT9kPd4Rt7Yb%zz", "id_token=" + jwt} {
+		if out, n, _ := h.inspect(form, []byte(body)); n != 0 || string(out) != body {
+			t.Errorf("%q rewritten: %s", body, out)
+		}
+	}
+	out, n, _ := h.inspect(form, []byte("password=hunter2hunter2%"))
+	if n == 0 || strings.Contains(string(out), "hunter2hunter2") {
+		t.Errorf("bad escape hides a keyed secret: n=%d %s", n, out)
+	}
+}
+
+func TestReview_CamelCaseIdInMetadata(t *testing.T) {
+	body := `{"metadata":{"requestId":"9f8a7b6c5d4e3f2a1b0c"}}`
+	if out := redactBody(t, body); out != body {
+		t.Errorf("rewritten: %s", out)
+	}
+}

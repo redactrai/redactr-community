@@ -209,13 +209,17 @@ func (h *bodyHandler) form(text string) (string, int) {
 		if e1 != nil {
 			key = k
 		}
-		// The provider needs these values as sent: only credentials go.
+		// The provider needs OAuth values as sent, as in a JSON body. A "code" is
+		// ambiguous: only credentials go.
 		lk := strings.ToLower(key)
-		keep := oauthMembers[lk] || lk == "code" || lk == "assertion"
+		if oauthMembers[lk] || lk == "assertion" {
+			continue
+		}
+		credOnly := lk == "code"
 		val, e2 := url.QueryUnescape(v)
 		if e1 != nil || e2 != nil { // not valid escaping: scan the raw text
-			spans := h.find.Spans(v)
-			if keep {
+			spans := h.find.SpansKeyed(key, v)
+			if credOnly {
 				spans = h.find.CredentialSpans(v)
 			}
 			if len(spans) > 0 {
@@ -225,7 +229,7 @@ func (h *bodyHandler) form(text string) (string, int) {
 			continue
 		}
 		spans := h.find.SpansKeyed(key, val)
-		if keep {
+		if credOnly {
 			spans = h.find.CredentialSpans(val)
 		}
 		if len(spans) > 0 {
