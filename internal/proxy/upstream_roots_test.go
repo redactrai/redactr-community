@@ -34,3 +34,13 @@ func TestUpstreamTLSConfigSystemPoolError(t *testing.T) {
 		t.Errorf("warning should name the file, got %q", out)
 	}
 }
+
+// TestUpstreamCurvePreferences pins the key exchange groups, so that a change
+// of the Go default or of GODEBUG cannot drop the post-quantum hybrid.
+func TestUpstreamCurvePreferences(t *testing.T) {
+	got := upstreamTLSConfig().CurvePreferences
+	want := []tls.CurveID{tls.X25519MLKEM768, tls.X25519}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("CurvePreferences = %v, want %v", got, want)
+	}
+}
