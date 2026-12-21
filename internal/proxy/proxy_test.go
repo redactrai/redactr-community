@@ -9,29 +9,24 @@ import (
 )
 
 // fakeFind is a simple find func for testing: flags the literal "SECRET".
-func fakeFind(text string) []Replacement {
-	if strings.Contains(text, "SECRET") {
-		return []Replacement{{Old: "SECRET", New: "[REDACTED-SECRET]"}}
+func fakeFind(text string) []scanner.Span {
+	var out []scanner.Span
+	for i := 0; ; {
+		j := strings.Index(text[i:], "SECRET")
+		if j < 0 {
+			return out
+		}
+		out = append(out, scanner.Span{Start: i + j, End: i + j + 6, Label: "SECRET"})
+		i += j + 6
 	}
-	return nil
 }
 
-// scannerFind adapts a real scanner into the proxy's find func.
-func scannerFind(sc *scanner.RegexScanner) func(string) []Replacement {
-	return func(text string) []Replacement {
-		res, err := sc.Scan(text)
-		if err != nil {
-			return nil
-		}
-		var out []Replacement
-		for _, f := range res.Findings {
-			if f.Value != "" {
-				out = append(out, Replacement{Old: f.Value, New: "[REDACTED-" + f.Label + "]"})
-			}
-		}
-		return out
-	}
-}
+// findFunc is a Finder that applies one func to every value.
+type findFunc func(string) []scanner.Span
+
+func (f findFunc) Spans(s string) []scanner.Span           { return f(s) }
+func (f findFunc) SpansKeyed(_, s string) []scanner.Span   { return f(s) }
+func (f findFunc) CredentialSpans(s string) []scanner.Span { return f(s) }
 
 // buildBody constructs a minimal OpenAI-style JSON request body with a single
 // user message containing the given content string.
@@ -74,7 +69,7 @@ func buildBodyArray(t *testing.T, textPart string) []byte {
 
 // TestHandleBody_CleanMessage verifies that a body with no secrets passes through unchanged.
 func TestHandleBody_CleanMessage(t *testing.T) {
-	h := newBodyHandler(fakeFind)
+	h := newBodyHandler(findFunc(fakeFind))
 	input := buildBody(t, "Hello, what is the weather?")
 
 	out, n, err := h.handleBody(input)
@@ -93,7 +88,7 @@ func TestHandleBody_CleanMessage(t *testing.T) {
 // TestHandleBody_SecretIsRedacted verifies that a body containing "SECRET" is
 // rewritten with [REDACTED-SECRET] in the user message content.
 func TestHandleBody_SecretIsRedacted(t *testing.T) {
-	h := newBodyHandler(fakeFind)
+	h := newBodyHandler(findFunc(fakeFind))
 	// Use a longer phrase so we can check the original phrase is gone even
 	// though [REDACTED-SECRET] itself contains the substring "SECRET".
 	input := buildBody(t, "My password is SECRET and I need help.")
@@ -126,7 +121,7 @@ func TestHandleBody_SecretIsRedacted(t *testing.T) {
 // TestHandleBody_SecretInArrayContent verifies redaction works when the user
 // message content is a JSON array of typed parts (multi-part / Claude format).
 func TestHandleBody_SecretInArrayContent(t *testing.T) {
-	h := newBodyHandler(fakeFind)
+	h := newBodyHandler(findFunc(fakeFind))
 	input := buildBodyArray(t, "Here is my token: SECRET")
 
 	out, n, err := h.handleBody(input)
@@ -150,14 +145,14 @@ func TestHandleBody_SecretInArrayContent(t *testing.T) {
 }
 
 // TestHandleBody_NonJSONPassthrough verifies that a non-JSON body is returned
-// unchanged and no error is reported (fail-open).
+// unchanged (fail-open) and reported as not inspected.
 func TestHandleBody_NonJSONPassthrough(t *testing.T) {
-	h := newBodyHandler(fakeFind)
+	h := newBodyHandler(findFunc(fakeFind))
 	input := []byte("this is not JSON")
 
 	out, n, err := h.handleBody(input)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("a body that was not inspected must be reported")
 	}
 	if n != 0 {
 		t.Errorf("expected 0 redactions for non-JSON body, got %d", n)
@@ -170,7 +165,7 @@ func TestHandleBody_NonJSONPassthrough(t *testing.T) {
 // TestHandleBody_ContentLengthSemantics verifies that the rewritten body's
 // length matches what Content-Length should be set to.
 func TestHandleBody_ContentLengthSemantics(t *testing.T) {
-	h := newBodyHandler(fakeFind)
+	h := newBodyHandler(findFunc(fakeFind))
 	input := buildBody(t, "Password: SECRET")
 
 	out, _, err := h.handleBody(input)
@@ -187,7 +182,7 @@ func TestHandleBody_ContentLengthSemantics(t *testing.T) {
 
 // TestHandleBody_MultipleSecretsRedacted verifies all occurrences in a message are redacted.
 func TestHandleBody_MultipleSecretsRedacted(t *testing.T) {
-	h := newBodyHandler(fakeFind)
+	h := newBodyHandler(findFunc(fakeFind))
 	input := buildBody(t, "First SECRET and second SECRET here.")
 
 	out, n, err := h.handleBody(input)
@@ -216,7 +211,7 @@ func TestHandleBody_MultipleSecretsRedacted(t *testing.T) {
 //     rewrite index and left the secret in the wrong (or dropped) part.
 func TestHandleBody_ArrayPartsWithNewlineAndEmptyToolResult(t *testing.T) {
 	body := []byte(`{"messages":[{"role":"user","content":[{"type":"tool_result","content":""},{"type":"text","text":"line1\nkey AKIA1234567890ABCD12 line2"}]}]}`)
-	h := newBodyHandler(scannerFind(scanner.New()))
+	h := newBodyHandler(scanner.New())
 	out, n, err := h.handleBody(body)
 	if err != nil {
 		t.Fatal(err)
@@ -248,7 +243,7 @@ func TestHandleBody_RedactsHistoryAndSystem(t *testing.T) {
 	    {"role":"user","content":[{"type":"text","text":"turn2 SECRET-c"}]}
 	  ]
 	}`)
-	h := newBodyHandler(fakeFind)
+	h := newBodyHandler(findFunc(fakeFind))
 	out, n, err := h.handleBody(body)
 	if err != nil {
 		t.Fatal(err)

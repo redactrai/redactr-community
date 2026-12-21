@@ -4,9 +4,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,6 +15,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -38,8 +40,7 @@ const telemetryEndpoint = "https://t.redactrai.com/beat"
 const proxyHostPort = "127.0.0.1:8080"
 
 func caPaths() (string, string) {
-	d := config.Dir()
-	return filepath.Join(d, "ca.pem"), filepath.Join(d, "ca.key")
+	return config.CAPath(), config.CAKeyPath()
 }
 
 func main() {
@@ -103,23 +104,7 @@ func newProxy() (*proxy.Proxy, string, string) {
 		fmt.Fprintln(os.Stderr, "CA error:", err)
 		os.Exit(1)
 	}
-	s := scanner.New()
-	// find returns the secrets in a content string so the proxy can redact them
-	// with surgical byte-level replacement (never re-serializing the body).
-	find := func(text string) []proxy.Replacement {
-		res, err := s.Scan(text)
-		if err != nil {
-			return nil
-		}
-		out := make([]proxy.Replacement, 0, len(res.Findings))
-		for _, f := range res.Findings {
-			if f.Value != "" {
-				out = append(out, proxy.Replacement{Old: f.Value, New: "[REDACTED-" + f.Label + "]"})
-			}
-		}
-		return out
-	}
-	p, err := proxy.New(ca, find, nil)
+	p, err := proxy.New(ca, scanner.New(), nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "proxy error:", err)
 		os.Exit(1)
@@ -142,12 +127,35 @@ func proxyRunning(hostport string) bool {
 	return true
 }
 
+// checkReuse says why a proxy that is already running must not be used, or nil.
+func checkReuse(found, proxyStrict, wantStrict bool) error {
+	switch {
+	case !found:
+		return errors.New("another program (or an older redactr) uses " + proxyHostPort + ".\n" +
+			"         Stop it first. Nothing was started, so no data goes through it.")
+	case wantStrict && !proxyStrict:
+		return errors.New("REDACTR_STRICT=1 is set, but the proxy on " + proxyHostPort + " is not in strict mode.\n" +
+			"         Stop that proxy (for a daemon: redactr disable), then run this command again.")
+	}
+	return nil
+}
+
+// requireReusable exits if the running proxy does not satisfy this command.
+func requireReusable() {
+	found, strict := proxy.Probe(proxyHostPort)
+	if err := checkReuse(found, strict, proxy.StrictEnv()); err != nil {
+		fmt.Fprintln(os.Stderr, "redactr:", err)
+		os.Exit(1)
+	}
+}
+
 // ensureProxy returns the proxy URL, starting an in-process proxy if one isn't
 // already running. The returned stop channel (nil when reusing an existing proxy)
 // must be closed by the caller when done.
 func ensureProxy() (addr string, stop chan struct{}) {
 	addr = "http://" + proxyHostPort
 	if proxyRunning(proxyHostPort) {
+		requireReusable()
 		fmt.Fprintln(os.Stderr, "redactr: using the proxy already running on "+addr)
 		return addr, nil
 	}
@@ -187,11 +195,97 @@ func runStart() {
 	close(stop)
 }
 
+// defaultShell picks the shell that runs a command, and its command flag.
+func defaultShell(goos, env string) (string, string) {
+	switch {
+	case env != "":
+		return env, "-c"
+	case goos == "windows":
+		return "cmd", "/C"
+	}
+	return "/bin/sh", "-c"
+}
+
+// runShellCommand runs args on this terminal. One argument is a line for the
+// user's shell; more are a program and its arguments, which a shell would split
+// and expand again. No argument opens the shell itself. It returns the exit code
+// of the child.
+func runShellCommand(env []string, args ...string) int {
+	sh, flag := defaultShell(runtime.GOOS, os.Getenv("SHELL"))
+	var c *exec.Cmd
+	switch len(args) {
+	case 0:
+		c = exec.Command(sh)
+	case 1:
+		c = exec.Command(sh, flag, args[0])
+	default:
+		// exec.Command looks the program up in our PATH, so give it the child's.
+		old := os.Getenv("PATH")
+		_ = os.Setenv("PATH", pathOf(env))
+		c = exec.Command(args[0], args[1:]...)
+		_ = os.Setenv("PATH", old)
+	}
+	c.Env = env
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err := c.Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exit):
+		if code := exit.ExitCode(); code >= 0 {
+			return code
+		}
+		return 1 // ended by a signal
+	}
+	fmt.Fprintln(os.Stderr, "redactr:", err)
+	return 127
+}
+
+// pathOf returns the PATH that a child with env gets: the last one counts.
+func pathOf(env []string) string {
+	path := ""
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		if k == "PATH" || runtime.GOOS == "windows" && strings.EqualFold(k, "PATH") {
+			path = v
+		}
+	}
+	return path
+}
+
+var envAssignRe = regexp.MustCompile(`^[A-Za-z_]\w*=`)
+
+// splitEnv takes leading VAR=value arguments off a command, as a shell does. A
+// single argument is a shell line and stays whole.
+func splitEnv(args []string) (env, rest []string) {
+	n := 0
+	for n < len(args)-1 && envAssignRe.MatchString(args[n]) {
+		n++
+	}
+	return args[:n:n], args[n:]
+}
+
+// parseRunArgs splits the arguments of `redactr run` into leading VAR=value
+// pairs and the command. One "--" before or after the pairs is dropped:
+// `redactr run -- cmd` names cmd as the program.
+func parseRunArgs(args []string) (env, rest []string) {
+	trim := func(a []string) []string {
+		if len(a) > 0 && a[0] == "--" {
+			return a[1:]
+		}
+		return a
+	}
+	env, rest = splitEnv(trim(args))
+	return env, trim(rest)
+}
+
 // runRun ensures the proxy is up, then launches the given command in a shell that
 // already carries the proxy environment (e.g. `redactr run claude`).
 // For GUI tools, it prints an informational note instead of injecting proxy env
 // (GUI apps cannot inherit terminal env vars; the system proxy daemon protects them).
 func runRun(args []string) {
+	env, args := parseRunArgs(args)
 	if len(args) == 0 {
 		fmt.Println("usage: redactr run <command> [args...]    e.g. redactr run claude")
 		return
@@ -201,48 +295,30 @@ func runRun(args []string) {
 		fmt.Fprintf(os.Stderr, "note: %s is a GUI tool — env vars don't reach GUI apps.\n", args[0])
 		fmt.Fprintln(os.Stderr, "      GUI tools are protected by the system proxy when the daemon is enabled.")
 		fmt.Fprintln(os.Stderr, "      Ensure it's on with: redactr enable")
-		sh := os.Getenv("SHELL")
-		if sh == "" {
-			sh = "/bin/sh"
-		}
-		c := exec.Command(sh, "-c", strings.Join(args, " "))
-		c.Env = os.Environ()
-		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-		_ = c.Run()
-		return
+		os.Exit(runShellCommand(append(os.Environ(), env...), args...))
 	}
+	// The proxy variables come last, so that no argument turns redaction off.
+	runProxied(env, args...)
+}
+
+// runProxied runs a command behind the proxy and exits with its exit code.
+func runProxied(env []string, args ...string) {
 	cert, _ := caPaths()
 	addr, stop := ensureProxy()
-	sh := os.Getenv("SHELL")
-	if sh == "" {
-		sh = "/bin/sh"
-	}
-	c := exec.Command(sh, "-c", strings.Join(args, " "))
-	c.Env = append(os.Environ(), cli.ProxyEnv(addr, cert)...)
-	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-	_ = c.Run()
+	child := append(os.Environ(), env...)
+	allow := proxy.LoadAllowlist(config.AllowPath())
+	code := runShellCommand(append(child, cli.ProxyEnv(addr, cert, child, allow)...), args...)
 	if stop != nil {
 		close(stop)
 	}
+	os.Exit(code)
 }
 
 // runShell ensures the proxy is up, then opens an interactive shell with the
 // proxy environment attached.
 func runShell() {
 	cli.MaybeShowFirstRun()
-	cert, _ := caPaths()
-	addr, stop := ensureProxy()
-	sh := os.Getenv("SHELL")
-	if sh == "" {
-		sh = "/bin/sh"
-	}
-	c := exec.Command(sh)
-	c.Env = append(os.Environ(), cli.ProxyEnv(addr, cert)...)
-	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-	_ = c.Run()
-	if stop != nil {
-		close(stop)
-	}
+	runProxied(nil)
 }
 
 // runDaemon is the hidden handler invoked by daemon.Start — runs the proxy in the
@@ -288,6 +364,7 @@ func runEnable() {
 		fmt.Fprintln(os.Stderr, "daemon start failed:", err)
 		os.Exit(1)
 	}
+	requireReusable() // an older daemon keeps the mode it started with
 	if err := systemproxy.Set("127.0.0.1", 8080, config.ProxyStatePath()); err != nil {
 		fmt.Fprintln(os.Stderr, "system proxy set failed:", err)
 		os.Exit(1)
@@ -318,8 +395,11 @@ func runStatus() {
 	cert, _ := caPaths()
 
 	running, info := daemon.IsRunning()
+	older := !running && info.Unidentified()
 	if running {
 		fmt.Printf("daemon:       running (pid %d, port %d)\n", info.PID, info.Port)
+	} else if older {
+		fmt.Printf("daemon:       unknown (pid %d, port %d): %s\n", info.PID, info.Port, daemon.OlderAdvice)
 	} else {
 		fmt.Println("daemon:       not running")
 	}
@@ -343,7 +423,7 @@ func runStatus() {
 	}
 
 	// Stale-state guard: proxy points at a dead port.
-	if set && !running {
+	if set && !running && !older {
 		fmt.Println()
 		fmt.Println("WARNING: The system proxy is set but the Redactr daemon is NOT running.")
 		fmt.Println("         All proxied traffic will fail until you restore internet access.")
@@ -400,6 +480,14 @@ func runDoctor() {
 	}
 }
 
+func warnLink(path string) {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink == 0 {
+		fmt.Fprintf(os.Stderr, "warning: %s: larger than 5 MB: not inspected\n", path)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "warning: %s: symlink not followed: not inspected\n", path)
+}
+
 // probeResult describes the reply to a doctor probe. The proxy stamps every
 // forwarded response, so a 502 without the header is the proxy's own failure
 // reply, with the cause on its first line.
@@ -440,30 +528,44 @@ func runScan(args []string) {
 			fmt.Fprintln(os.Stderr, "refusing to modify files without --yes (this rewrites files in place). Re-run: redactr scan --redact --yes <path>")
 			os.Exit(2)
 		}
-		total := 0
+		total, failed, links := 0, false, 0
 		for _, p := range paths {
-			_ = filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
-					return nil
-				}
-				n, _ := filescan.RedactFile(path, sc)
-				if n > 0 {
-					total += n
-					fmt.Printf("redacted %d in %s\n", n, path)
-				}
-				return nil
+			n, err := filescan.RedactTree(p, sc, func(path string, n int) {
+				fmt.Printf("redacted %d in %s\n", n, path)
+			}, func(path string, n int) {
+				fmt.Fprintf(os.Stderr, "NOT redacted: lock file %s holds %d finding(s). Check it with: redactr scan %s\n", path, n, path)
+			}, func(path string) {
+				warnLink(path)
+				links++
 			})
+			total += n
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "redact error:", err)
+				failed = true
+			}
 		}
-		fmt.Printf("done: %d redactions written\n", total)
+		done := fmt.Sprintf("done: %d redactions written", total)
+		if links > 0 {
+			done += fmt.Sprintf(", %d item(s) not inspected", links)
+		}
+		fmt.Println(done)
+		if failed {
+			fmt.Fprintln(os.Stderr, "Some files were NOT redacted. See the errors above.")
+			os.Exit(1)
+		}
 		return
 	}
 	// report-only (default)
 	var all []filescan.Finding
+	failed, links := false, 0
 	for _, p := range paths {
-		found, err := filescan.Scan(p, sc)
+		found, err := filescan.Scan(p, sc, func(path string) {
+			warnLink(path)
+			links++
+		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "scan error:", err)
-			os.Exit(1)
+			failed = true
 		}
 		all = append(all, found...)
 	}
@@ -472,7 +574,16 @@ func runScan(args []string) {
 	}
 	if len(all) > 0 {
 		fmt.Fprintf(os.Stderr, "\n%d secret(s) found.\n", len(all))
+	}
+	if failed {
+		fmt.Fprintln(os.Stderr, "Some files were NOT scanned. See the errors above.")
+	}
+	if failed || len(all) > 0 {
 		os.Exit(1)
+	}
+	if links > 0 {
+		fmt.Printf("no secrets found; %d item(s) not read.\n", links)
+		return
 	}
 	fmt.Println("no secrets found.")
 }

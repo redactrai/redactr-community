@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
+	"strings"
 
 	"github.com/redactrai/redactr-community/internal/config"
+	"github.com/redactrai/redactr-community/internal/proxy"
 )
 
 func TelemetryBanner() string {
@@ -32,14 +35,40 @@ func TrustInstructions(caPath string) string {
 
 // ProxyEnv returns the environment additions that route a child process's HTTPS
 // traffic through the local proxy and let common runtimes trust the local CA.
-func ProxyEnv(addr, caPath string) []string {
+// env is the child's environment so far. Its NO_PROXY entries stay, except those
+// that would send provider traffic around the proxy. Some tools read the
+// lowercase names only.
+func ProxyEnv(addr, caPath string, env []string, allow *proxy.Allowlist) []string {
+	local := noProxy(env, allow)
 	return []string{
 		"HTTPS_PROXY=" + addr,
 		"HTTP_PROXY=" + addr,
+		"https_proxy=" + addr,
+		"http_proxy=" + addr,
+		"NO_PROXY=" + local,
+		"no_proxy=" + local,
 		"NODE_EXTRA_CA_CERTS=" + caPath, // Node-based tools (e.g. Claude Code) trust the local CA
 		"SSL_CERT_FILE=" + caPath,       // Rust/reqwest (e.g. codex) and others read this
 		"SSL_CERT_DIR=",                 // empty -> force use of SSL_CERT_FILE only
 	}
+}
+
+// noProxy merges the entries of every NO_PROXY spelling in env, without those that would exempt an allow-listed host.
+func noProxy(env []string, allow *proxy.Allowlist) string {
+	var entries []string
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(name, "NO_PROXY") {
+			entries = append(entries, strings.Split(value, ",")...)
+		}
+	}
+	var out []string
+	for _, e := range entries {
+		if e = strings.TrimSpace(e); e != "" && !allow.Exempts(e) && !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	return strings.Join(out, ",")
 }
 
 // SetTelemetry persists the consent flag.

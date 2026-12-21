@@ -36,3 +36,13 @@ func TestEnvSecrets(t *testing.T) {
 		t.Errorf("non-secret APP_NAME value was over-redacted:\n%s", out)
 	}
 }
+
+// A passcode is a password: the keyword forms are redacted (prose "passcode is X" is a known limit).
+func TestPasscodeKeyword(t *testing.T) {
+	s := New()
+	for _, in := range []string{"passcode: 482913", "passcode=482913x", "DEVICE_PASSCODE=482913"} {
+		if out, _, _ := s.Redact(in); out == in {
+			t.Errorf("not redacted: %q", in)
+		}
+	}
+}
