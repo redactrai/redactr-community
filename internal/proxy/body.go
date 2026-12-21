@@ -170,6 +170,7 @@ func isBase64(s string) bool {
 }
 
 var urlAlphabet = strings.NewReplacer("-", "+", "_", "/")
+var crlfStrip = strings.NewReplacer("\r", "", "\n", "")
 
 // mediaMagic holds the first bytes of media and document containers. Archives
 // (gzip, zip) are not media: they hold files.
@@ -250,13 +251,13 @@ func isMediaPayload(s string, declared bool) bool {
 	}
 	// Decode the head first: a payload without media magic and without a
 	// declared type is not media, and need not be decoded whole.
-	head := urlAlphabet.Replace(strings.NewReplacer("\r", "", "\n", "").Replace(s[:min(len(s), 64)]))
+	head := urlAlphabet.Replace(crlfStrip.Replace(s[:min(len(s), 64)]))
 	headRaw, _ := base64.StdEncoding.DecodeString(head[:len(head)/4*4])
 	magic := hasMediaMagic(headRaw) || bytes.HasPrefix(headRaw, []byte("PK\x03\x04"))
 	if !magic && !(declared && len(s) >= 256) {
 		return false
 	}
-	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(urlAlphabet.Replace(strings.NewReplacer("\r", "", "\n", "").Replace(s)), "="))
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(urlAlphabet.Replace(crlfStrip.Replace(s)), "="))
 	if err != nil {
 		return false
 	}

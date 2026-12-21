@@ -39,7 +39,7 @@ func (h *bodyHandler) inspectJSON(header http.Header, body []byte) ([]byte, int,
 		return body, 0, nil
 	}
 	if strings.HasPrefix(strings.ToLower(header.Get("Content-Type")), "multipart/") {
-		return body, 0, errors.New("multipart body: not inspected")
+		return body, 0, errMultipart
 	}
 	plain, err := decode(body, header.Get("Content-Encoding"))
 	if err != nil {
@@ -284,7 +284,7 @@ func mustEncoding(name string) encoding.Encoding {
 // A binary part is left alone.
 func (h *bodyHandler) multipart(body []byte, boundary string, depth int) ([]byte, int, error) {
 	if boundary == "" || depth >= maxNesting {
-		return body, 0, errors.New("multipart body: not inspected")
+		return body, 0, errMultipart
 	}
 	mr := multipart.NewReader(bytes.NewReader(body), boundary)
 	var out bytes.Buffer
@@ -330,6 +330,13 @@ func (h *bodyHandler) multipart(body []byte, boundary string, depth int) ([]byte
 	return out.Bytes(), total, nil
 }
 
+var errMultipart = errors.New("multipart body: not inspected")
+
+var (
+	exemptPrefixes = []string{"x-amz-", "x-goog-", "x-ms-", "x-stainless-", "sec-", "anthropic-", "openai-", "x-ratelimit-"}
+	exemptContains = []string{"key", "token", "auth", "secret", "signature", "credential", "session", "cookie", "password"}
+)
+
 // exemptHeader reports whether a header carries a credential or a value that
 // the provider or the transport needs unchanged.
 func exemptHeader(name string) bool {
@@ -340,12 +347,12 @@ func exemptHeader(name string) bool {
 		"idempotency-key", "x-request-id", "x-client-request-id", "traceparent", "tracestate":
 		return true
 	}
-	for _, p := range []string{"x-amz-", "x-goog-", "x-ms-", "x-stainless-", "sec-", "anthropic-", "openai-", "x-ratelimit-"} {
+	for _, p := range exemptPrefixes {
 		if strings.HasPrefix(n, p) {
 			return true
 		}
 	}
-	for _, s := range []string{"key", "token", "auth", "secret", "signature", "credential", "session", "cookie", "password"} {
+	for _, s := range exemptContains {
 		if strings.Contains(n, s) {
 			return true
 		}

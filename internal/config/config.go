@@ -44,6 +44,9 @@ func CAKeyPath() string { return filepath.Join(Dir(), "ca.key") }
 func ProxyStatePath() string { return filepath.Join(Dir(), "proxy-state.json") }
 
 // DaemonPath stores the running daemon's pid/port.
+// LogPath is the proxy daemon log file.
+func LogPath() string { return filepath.Join(Dir(), "proxy.log") }
+
 func DaemonPath() string { return filepath.Join(Dir(), "daemon.json") }
 
 func Load() Config {
@@ -80,7 +83,7 @@ func Tighten() {
 	if EnsureDir() != nil {
 		return
 	}
-	for _, p := range []string{path(), filepath.Join(Dir(), "proxy.log"), DaemonPath(), ProxyStatePath(), CAKeyPath()} {
+	for _, p := range []string{path(), LogPath(), DaemonPath(), ProxyStatePath(), CAKeyPath()} {
 		_ = os.Chmod(p, 0o600)
 	}
 }

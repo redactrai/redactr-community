@@ -74,7 +74,7 @@ func Start(port int) error {
 	if err := config.EnsureDir(); err != nil {
 		return err
 	}
-	logf, err := os.OpenFile(config.Dir()+"/proxy.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	logf, err := os.OpenFile(config.LogPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
