@@ -50,9 +50,11 @@ func TestHandleBody_OverlapIsDeterministic(t *testing.T) {
 	}
 }
 
-// A secret typed by the user must not cause edits inside tool definitions.
+// A secret typed by the user must not cause edits inside tool definitions. Only
+// real credentials in a definition are redacted (see the audit tests); an email
+// or a high-entropy string there stays.
 func TestHandleBody_NoEditOutsideContent(t *testing.T) {
-	tools := `"tools":[{"name":"x","input_schema":{"type":"object","description":"e.g. AKIAIOSFODNN7EXAMPLE"}}]`
+	tools := `"tools":[{"name":"x","input_schema":{"type":"object","description":"e.g. a.b@example.com f3Kq9zR2pX7wL4mN8vC1bH6tY0sD5gJ2aE4uI9o"}}]`
 	out := redactBody(t, `{`+tools+`,"messages":[{"role":"user","content":"AKIAIOSFODNN7EXAMPLE"}]}`)
 	if !strings.Contains(out, tools) {
 		t.Errorf("tool definition was rewritten: %s", out)
@@ -65,7 +67,7 @@ const (
 	canary     = "canary.user@example.com"
 	keepCanary = "keep.user@example.org"
 	// payload stands for inline binary data.
-	payload = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJiVBORw0KGgoAAAANSUhEUg=="
+	payload = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 )
 
 var formats = map[string]string{
@@ -147,13 +149,28 @@ func TestHandleBody_DataURL(t *testing.T) {
 			t.Errorf("leaked: %q -> %s", content, out)
 		}
 	}
+	// A real PNG that holds a key-like run in a chunk stays opaque. A payload
+	// that only starts like a PNG is scanned (see the audit tests).
+	real := pngWithRun(t, "AAAA"+key+"AAAA")
 	for _, content := range []string{
-		"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ+" + key + "AA=",
-		"data:image/png;base64,iVBORw0KGgo\r\n" + key,
+		"data:image/png;base64," + real,
+		"data:image/png;base64," + strings.Replace(real[:60], real[30:34], real[30:34]+"\r\n", 1) + real[60:],
 	} {
 		body := userMsg(t, content)
 		if out := redactBody(t, body); out != body {
 			t.Errorf("base64 payload was rewritten: %s", out)
 		}
+	}
+}
+
+func TestHandleBody_ProviderIDMembersKept(t *testing.T) {
+	const id = "a1B2c3D4e5F6g7H8i9J0k1L2"
+	pre := `{"model":"m","messages":[{"role":"user","content":"hi"}],"guardrailConfig":{"guardrailIdentifier":"`
+	if got := redactBody(t, pre+id+`"}}`); !strings.Contains(got, id) {
+		t.Fatalf("guardrailIdentifier was redacted: %s", got)
+	}
+	got := redactBody(t, pre+`AKIAIOSFODNN7EXAMPLE"}}`)
+	if strings.Contains(got, "AKIAIOSFODNN7EXAMPLE") {
+		t.Fatalf("credential in guardrailIdentifier leaked: %s", got)
 	}
 }

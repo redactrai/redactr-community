@@ -42,6 +42,7 @@ func GenerateCA(certPath, keyPath string) (*CA, error) {
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		MaxPathLen:            0,
+		MaxPathLenZero:        true, // without this, 0 means "no limit"
 	}
 
 	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)

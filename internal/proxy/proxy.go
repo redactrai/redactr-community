@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/andybalholm/brotli"
 	"github.com/elazarl/goproxy"
 	"github.com/klauspost/compress/zstd"
 	"github.com/redactrai/redactr-community/internal/certgen"
@@ -51,10 +52,16 @@ func newBodyHandler(find Finder) *bodyHandler {
 // the new body and the number of redactions. An error means the body was not
 // inspected; it is returned unchanged.
 func (h *bodyHandler) handleBody(body []byte) ([]byte, int, error) {
+	return h.handleJSON(body, false)
+}
+
+// handleJSON is handleBody. With credOnly, members that are not known request
+// members lose only credentials: it is for hosts that are not listed.
+func (h *bodyHandler) handleJSON(body []byte, credOnly bool) ([]byte, int, error) {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return body, 0, nil
 	}
-	r := &redactor{find: h.find}
+	r := &redactor{find: h.find, credOnly: credOnly}
 	out, err := r.rewrite(body, func(n *node) {
 		if n.object {
 			r.request(n, true)
@@ -65,31 +72,16 @@ func (h *bodyHandler) handleBody(body []byte) ([]byte, int, error) {
 			raw := string(body[n.start:n.end])
 			n.str = &raw
 		}
+		if credOnly {
+			r.credWalk(n, "")
+			return
+		}
 		r.data(n, "", false)
 	})
 	if err != nil {
 		return body, 0, err
 	}
 	return out, r.count, nil
-}
-
-// inspect redacts one request body. An error says why it was not inspected.
-func (h *bodyHandler) inspect(header http.Header, body []byte) ([]byte, int, error) {
-	if len(body) == 0 {
-		return body, 0, nil
-	}
-	if strings.HasPrefix(strings.ToLower(header.Get("Content-Type")), "multipart/") {
-		return body, 0, errors.New("multipart body: not inspected")
-	}
-	plain, err := decode(body, header.Get("Content-Encoding"))
-	if err != nil {
-		return body, 0, err
-	}
-	out, n, err := h.handleBody(plain)
-	if err != nil || n == 0 {
-		return body, 0, err // the original bytes, still encoded
-	}
-	return out, n, nil
 }
 
 // refuse is the answer to a request that is not forwarded; why says who blocked it.
@@ -115,6 +107,8 @@ func decode(body []byte, encoding string) ([]byte, error) {
 		zr, err = gzip.NewReader(bytes.NewReader(body))
 	case "deflate":
 		zr, err = zlib.NewReader(bytes.NewReader(body))
+	case "br":
+		zr = io.NopCloser(brotli.NewReader(bytes.NewReader(body)))
 	case "zstd":
 		var d *zstd.Decoder
 		d, err = zstd.NewReader(bytes.NewReader(body), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(maxDecoded))
@@ -217,11 +211,22 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 			ctx.UserData = statusBlocked
 			return req, refuse(req, "redactr", fmt.Errorf("cannot read body: %w", readErr))
 		}
+		signed := sigV4Signed(req)
 		switch {
 		case websocket:
 			skipped = errors.New("websocket frames are not inspected")
+		case signed:
+			// The signature covers the body hash: a redaction would give a 403.
+			skipped = errors.New("SigV4-signed request: not changed")
+			if hasBody && len(body) > 0 {
+				log.Printf("redactr: warning: SigV4-signed body to %s passes unredacted", req.URL.Host)
+			}
 		default:
-			newBody, n, skipped = bh.inspect(req.Header, body)
+			if listed {
+				newBody, n, skipped = bh.inspect(req.Header, body)
+			} else {
+				newBody, n, skipped = bh.inspectJSON(req.Header, body)
+			}
 		}
 		if skipped != nil {
 			if !listed { // not ours to judge: forward what we could not inspect
@@ -241,14 +246,27 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 			req.Header.Del("Content-Encoding") // the rewritten body is plain
 		}
 
+		// The URL and the headers are scanned for every request to a listed
+		// host, also when the body could not be read.
+		meta := 0
+		if listed && !signed { // the signature covers the path and the query too
+			meta = bh.scanRequestMeta(req)
+			if meta > 0 && status == statusClean {
+				status = statusFull
+			}
+		}
+
 		ctx.UserData = status
 		if !hasBody {
+			if onRedact != nil && meta > 0 {
+				onRedact(req.Host, meta)
+			}
 			return req, nil
 		}
 		req.Body = io.NopCloser(bytes.NewReader(newBody))
 		req.ContentLength = int64(len(newBody))
 		if onRedact != nil {
-			onRedact(req.Host, n)
+			onRedact(req.Host, n+meta)
 		}
 
 		return req, nil
@@ -307,6 +325,41 @@ func (p *Proxy) Addr() string {
 	return p.listener.Addr().String()
 }
 
+// awsHost reports amazonaws.com or a subdomain of it (Bedrock runtime, agent
+// runtime and FIPS endpoints included). A port is ignored.
+func awsHost(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	return host == "amazonaws.com" || strings.HasSuffix(host, ".amazonaws.com")
+}
+
+// sigV4Signed reports an AWS Signature V4 request to an AWS host, signed in a
+// header or in the query. The URL names the host: the Host header is the client's
+// word and must not switch inspection off. Elsewhere a signature header is
+// scanned like any other header and left as it is.
+func sigV4Signed(req *http.Request) bool {
+	host := req.Host
+	if req.URL != nil && req.URL.Host != "" {
+		host = req.URL.Host
+	}
+	if !awsHost(host) {
+		return false
+	}
+	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(req.Header.Get("Authorization"))), "AWS4-HMAC-SHA256") {
+		return true
+	}
+	if req.URL != nil {
+		for k := range req.URL.Query() {
+			if strings.EqualFold(k, "X-Amz-Signature") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Status constants placed on ctx.UserData and echoed in X-Redactr-Status.
 const (
 	statusClean       = "clean"
@@ -353,7 +406,17 @@ func upstreamTLSConfig() *tls.Config {
 			fmt.Fprintf(os.Stderr, "redactr: warning: no CA certificate read from %s file %s\n", name, file)
 		}
 	}
-	return &tls.Config{RootCAs: roots}
+	return &tls.Config{
+		RootCAs: roots,
+		// Offer the post-quantum hybrid first and keep the classical group as
+		// a fallback for servers that do not support it.
+		CurvePreferences: UpstreamCurves(),
+	}
+}
+
+// UpstreamCurves returns the key exchange groups offered to upstream servers.
+func UpstreamCurves() []tls.CurveID {
+	return []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384}
 }
 
 // isOwnCA reports whether file is redactr's own CA certificate file.

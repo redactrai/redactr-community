@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,5 +33,15 @@ func TestUpstreamTLSConfigSystemPoolError(t *testing.T) {
 	}
 	if !strings.Contains(out, pemPath) {
 		t.Errorf("warning should name the file, got %q", out)
+	}
+}
+
+// TestUpstreamCurvePreferences pins the key exchange groups, so that a change
+// of the Go default or of GODEBUG cannot drop the post-quantum hybrid.
+func TestUpstreamCurvePreferences(t *testing.T) {
+	got := upstreamTLSConfig().CurvePreferences
+	want := []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384}
+	if !slices.Equal(got, want) {
+		t.Errorf("CurvePreferences = %v, want %v", got, want)
 	}
 }
