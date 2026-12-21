@@ -77,6 +77,8 @@ func skipDir(name string) bool { return skipClass(name, Options{}) != classNone 
 // endian, 0 when b has no UTF-16 byte order mark.
 func utf16BOM(b []byte) int {
 	switch {
+	case len(b) >= 4 && b[0] == 0xFF && b[1] == 0xFE && b[2] == 0 && b[3] == 0:
+		return 0 // UTF-32 little endian: not UTF-16, and a NUL marks it binary
 	case len(b) >= 2 && b[0] == 0xFF && b[1] == 0xFE:
 		return 1
 	case len(b) >= 2 && b[0] == 0xFE && b[1] == 0xFF:

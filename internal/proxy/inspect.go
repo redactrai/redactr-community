@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
@@ -19,10 +18,6 @@ import (
 
 	"github.com/redactrai/redactr-community/internal/scanner"
 )
-
-// uninspected counts the requests to listed hosts that passed without
-// inspection (status "passthrough").
-var uninspected atomic.Int64
 
 // errBinary says the content is binary: there is no text to scan.
 var errBinary = errors.New("binary body: not inspected")
@@ -288,7 +283,10 @@ func toUTF8(b []byte, charset string) (string, func(string) ([]byte, error), boo
 		}
 	}
 	if enc == nil {
-		return string(append(bom[:len(bom):len(bom)], b...)), same, false, nil
+		if bom != nil { // a UTF-8 mark: the text has none, the restore adds it
+			return string(b), func(s string) ([]byte, error) { return append(append([]byte{}, bom...), s...), nil }, false, nil
+		}
+		return string(b), same, false, nil
 	}
 	dec, err := enc.NewDecoder().Bytes(b)
 	if err != nil {

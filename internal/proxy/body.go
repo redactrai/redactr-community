@@ -284,7 +284,7 @@ func validMedia(raw []byte, declared bool) bool {
 		// A streamed file holds 0 or 0xFFFFFFFF there.
 		size := binary.LittleEndian.Uint32(raw[4:8])
 		sized := size == 0 || size == 0xffffffff || int(size)+8 == len(raw) || int(size)+9 == len(raw)
-		return sized && !looksLikeText(raw[12:])
+		return sized && !looksLikeTextRun(raw[12:], containerRun)
 	case len(raw) >= 14 && raw[0] == 'B' && raw[1] == 'M':
 		// BMP: the header holds the file size. Pixel data may look like text.
 		return int(binary.LittleEndian.Uint32(raw[2:6])) == len(raw) && hasMediaMagic(raw) && !looksLikeText(raw[14:])
@@ -308,8 +308,12 @@ func validMedia(raw []byte, declared bool) bool {
 		}
 		count := binary.LittleEndian.Uint16(raw[4:6])
 		return count > 0 && count < 256 && int(binary.LittleEndian.Uint32(raw[18:22])) < len(raw) && !looksLikeText(raw[22:])
-	case hasMediaMagic(raw), declared && hasAudioSync(raw), declared:
-		// Other compressed containers (audio, video, OLE): no readable text run.
+	case hasMediaMagic(raw):
+		// A known container (video, audio, OLE): no long readable text run.
+		// Encoder tags (x264 options, ID3, iXML) are short; a hidden file is not.
+		return !looksLikeTextRun(raw, containerRun)
+	case declared && hasAudioSync(raw), declared:
+		// Declared as media with no known magic: any readable run is text.
 		return !looksLikeText(raw)
 	}
 	return false
@@ -323,8 +327,13 @@ func hasAudioSync(raw []byte) bool {
 // looksLikeText reports a long run of printable ASCII with varied characters.
 // Compressed media has none; a hidden secret in text does. A flat run (the same
 // few bytes) is pixel or sample data, not text.
-func looksLikeText(raw []byte) bool {
-	const minRun, minDistinct = 64, 16
+func looksLikeText(raw []byte) bool { return looksLikeTextRun(raw, 64) }
+
+// containerRun is the run that marks text in a video, audio or RIFF container.
+const containerRun = 1024
+
+func looksLikeTextRun(raw []byte, minRun int) bool {
+	const minDistinct = 16
 	start := 0
 	check := func(end int) bool {
 		if end-start < minRun {

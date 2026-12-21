@@ -221,3 +221,21 @@ func TestReview_IdSuffixAndFileMembersUnchanged(t *testing.T) {
 		t.Errorf("rewritten: %s", out)
 	}
 }
+
+func TestReview_Utf8BOMJSONStillStructured(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	body := "\xef\xbb\xbf" + `{"model":"claude-sonnet-4-5-20250929","messages":[{"role":"user","content":"key AKIAIOSFODNN7EXAMPLE"}]}`
+	hdr := http.Header{"Content-Type": {"application/json"}}
+	out, n, err := h.inspect(hdr, []byte(body))
+	if err != nil || n == 0 || !strings.HasPrefix(string(out), "\xef\xbb\xbf") || strings.Contains(string(out), "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("n=%d err=%v out=%q", n, err, out)
+	}
+}
+
+func TestReview_ShortEncoderTagInVideoIsMedia(t *testing.T) {
+	raw := append([]byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"), []byte(strings.Repeat("x264 - core 164 r3095 options: cabac=1 ref=3 ", 3))...)
+	raw = append(raw, 0xff, 0x00, 0x81)
+	if !validMedia(raw, true) {
+		t.Error("an mp4 with a short encoder tag must stay media")
+	}
+}

@@ -234,7 +234,6 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 				ctx.UserData = statusBlocked
 				return req, refuse(req, "redactr strict mode", skipped)
 			}
-			uninspected.Add(1)
 		} else if n > 0 {
 			status = statusFull
 			req.Header.Del("Content-Encoding") // the rewritten body is plain
