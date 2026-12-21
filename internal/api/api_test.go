@@ -28,23 +28,29 @@ func span(start, end int, label string, score float64) detect.Finding {
 
 func regex() http.Handler { return New(detect.Regex(scanner.New())) }
 
-// call sends one request and checks status, content type and the exact body.
+// do serves one request and checks status, content type and the exact body.
 // An empty wantBody skips the body check. It returns the body.
-func call(t *testing.T, h http.Handler, method, path, body string, wantCode int, wantBody string) string {
+func do(t *testing.T, h http.Handler, req *http.Request, wantCode int, wantType, wantBody string) string {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+	h.ServeHTTP(rec, req)
 	got := rec.Body.String()
 	if rec.Code != wantCode {
 		t.Errorf("status = %d, want %d; body %.300s", rec.Code, wantCode, got)
 	}
-	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
-		t.Errorf("Content-Type = %q", ct)
+	if ct := rec.Header().Get("Content-Type"); ct != wantType {
+		t.Errorf("Content-Type = %q, want %q", ct, wantType)
 	}
 	if wantBody != "" && got != wantBody {
 		t.Errorf("body = %s\nwant   %s", got, wantBody)
 	}
 	return got
+}
+
+// call sends one JSON request with do.
+func call(t *testing.T, h http.Handler, method, path, body string, wantCode int, wantBody string) string {
+	t.Helper()
+	return do(t, h, httptest.NewRequest(method, path, strings.NewReader(body)), wantCode, "application/json", wantBody)
 }
 
 func analyze(t *testing.T, h http.Handler, body string, wantCode int, wantBody string) string {
@@ -183,11 +189,7 @@ func TestAnalyze_BadRequests(t *testing.T) {
 	// Without a Content-Length the limit still applies.
 	req := httptest.NewRequest(http.MethodPost, "/analyze", strings.NewReader(big))
 	req.ContentLength = -1
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != 413 {
-		t.Errorf("chunked: status = %d, want 413", rec.Code)
-	}
+	do(t, h, req, 413, "application/json", "")
 
 	analyze(t, h, `{"text":"","language":"en"}`, 200, `[]`)
 }
@@ -211,11 +213,7 @@ func TestAnalyze_OffsetInsideRuneCoversTheRune(t *testing.T) {
 }
 
 func TestHealth(t *testing.T) {
-	rec := httptest.NewRecorder()
-	regex().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
-	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") || rec.Body.Len() == 0 {
-		t.Fatalf("got %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body)
-	}
+	do(t, regex(), httptest.NewRequest(http.MethodGet, "/health", nil), 200, "text/plain; charset=utf-8", "Redactr service is up\n")
 }
 
 func TestAnalyze_KeepsContainedWithHigherScore(t *testing.T) {

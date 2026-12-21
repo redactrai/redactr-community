@@ -89,14 +89,31 @@ With `output_parse_pii: true`, also set `presidio_filter_scope: input`. LiteLLM'
 masks the response again, so you get placeholders instead of your own values. A tested configuration
 is in [`test/litellm/`](test/litellm/).
 
+### Supported entities
+
+`GET /supportedentities` lists the types that the detector finds:
+`AWS_ACCESS_KEY`, `AWS_SECRET_KEY`, `CC_EXPIRY`, `CONNECTION_STRING`, `CREDIT_CARD`,
+`ENV_SECRET`, `GCP_API_KEY`, `GENERIC_SECRET`, `HIGH_ENTROPY`, `IBAN_CODE`, `IMEI`,
+`INSURANCE_ID`, `IP_ADDRESS`, `JWT`, `MAC_ADDRESS`, `NL_BSN`, `PHONE_NUMBER`,
+`PRIVATE_KEY`, `EMAIL_ADDRESS`, `URL_CREDENTIAL`, `US_BANK_NUMBER`, `US_DRIVER_LICENSE`,
+`US_PASSPORT` and `US_SSN`.
+
+**Not detected:** `PERSON`, `LOCATION`, `ORGANIZATION`, `DATE_TIME`, `NRP`, `US_ITIN` and the other
+Presidio types that need an ML engine. This build has no such engine. A request for one of these
+types in `entities` returns `[]`, **not** an error. Do not rely on the service for them.
+
 `/analyze` accepts `ad_hoc_recognizers`. As in Presidio, their regular expressions ignore case, and
 `\w`, `\d`, `\s` and `\b` are Unicode aware. They run on [Go's engine](https://pkg.go.dev/regexp/syntax):
 no look-around, back-references or `[[:alpha:]]` classes. The service rejects an unsupported
 expression with HTTP 400 and the name of the recognizer.
 
 Limits for one request: 20 MB body, 100 recognizers, 100 patterns, 1000 `deny_list` words,
-2000 bytes for one expression or word, and 100,000 matches. Over a limit the service returns an
-error, never a partial result. See the **Required** setting above.
+2000 bytes for one expression or word, and 100,000 matches. `/anonymize` also fails with HTTP 413 when
+the output text is over 20 MB. Over a limit the service returns an error, never a partial result.
+See the **Required** setting above.
+
+At most as many `/analyze` and `/anonymize` requests as `GOMAXPROCS` run at the same time. Others
+wait up to 30 s for a slot, then get HTTP 503. One analysis may take 30 s, then it gets HTTP 503.
 
 ## Privacy
 Your code, traffic, and redacted values **never** leave your machine. The only thing that

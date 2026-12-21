@@ -39,21 +39,3 @@ func (d regexDetector) Detect(ctx context.Context, text, _ string) ([]Finding, e
 	}
 	return out, nil
 }
-
-type combined []Detector
-
-// Combine runs the detectors in order and concatenates their findings. The
-// first error wins and discards all findings.
-func Combine(d ...Detector) Detector { return combined(d) }
-
-func (c combined) Detect(ctx context.Context, text, language string) ([]Finding, error) {
-	var out []Finding
-	for _, d := range c {
-		f, err := d.Detect(ctx, text, language)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, f...)
-	}
-	return out, nil
-}

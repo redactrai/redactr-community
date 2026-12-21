@@ -35,3 +35,11 @@ v1.113.4). See `initialize_presidio` in
 
 To update LiteLLM, change the digest in `run.sh`. The pinned digest is
 `ghcr.io/berriai/litellm:v1.113.4`. Its cosign signature was not checked.
+
+## Supported entities
+
+`redactr serve` finds only the types that `GET /supportedentities` lists (e-mail address, phone
+number, credit card, IBAN, IP address, `US_SSN`, `NL_BSN`, keys, tokens and passwords; the full list
+is in the main README). It does **not** detect `PERSON`, `LOCATION`, `ORGANIZATION`, `DATE_TIME`,
+`NRP`, `US_ITIN` and other types that need an ML engine. A guardrail that asks for only these types
+gets `[]`, not an error, and LiteLLM sends the text unmasked.

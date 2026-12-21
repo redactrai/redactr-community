@@ -13,28 +13,90 @@ import (
 	"net/http"
 	"runtime"
 	"slices"
+	"sync"
+	"time"
+	"unicode/utf8"
 
 	"github.com/redactrai/redactr-community/internal/detect"
 )
 
-var errCancelled = errors.New("the request was cancelled")
+var (
+	errCancelled = errors.New("the request was cancelled")
+	errTimeout   = errors.New("the request took longer than its time budget")
+	errBusy      = errors.New("the service is busy")
+)
 
-// maxBody is the largest request body that the service accepts.
-const maxBody = 20 << 20
+const (
+	// maxBody is the largest request body that the service accepts, and the
+	// largest text that /anonymize returns.
+	maxBody = 20 << 20
+	// defaultTimeout is the time that one analysis may take once it has a slot.
+	defaultTimeout = 30 * time.Second
+	// defaultSlotWait is the time that a request waits for a slot.
+	defaultSlotWait = 30 * time.Second
+)
 
-// New returns the handler for /analyze, /anonymize and /health.
-func New(d detect.Detector) http.Handler {
-	s := &server{detector: d, slots: make(chan struct{}, runtime.GOMAXPROCS(0))}
+// New returns the handler for /analyze, /anonymize, /supportedentities and /health.
+func New(d detect.Detector) http.Handler { return newServer(d).handler() }
+
+func newServer(d detect.Detector) *server {
+	return &server{
+		detector: d,
+		slots:    make(chan struct{}, runtime.GOMAXPROCS(0)),
+		timeout:  defaultTimeout,
+		slotWait: defaultSlotWait,
+	}
+}
+
+func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/analyze", s.analyze)
-	mux.HandleFunc("/anonymize", anonymize)
+	mux.HandleFunc("/anonymize", s.anonymize)
+	mux.HandleFunc("/supportedentities", supportedEntitiesHandler)
 	mux.HandleFunc("/health", health)
 	return mux
 }
 
 type server struct {
 	detector detect.Detector
-	slots    chan struct{} // one per /analyze request at work
+	slots    chan struct{} // one per /analyze or /anonymize request at work
+	timeout  time.Duration // for the analysis of one request
+	slotWait time.Duration // for a free slot
+}
+
+// acquire waits for a slot, before the request body is read. On timeout or when
+// the client leaves, it writes a 503 and returns false. The release function
+// can be called more than once.
+func (s *server) acquire(w http.ResponseWriter, r *http.Request) (release func(), ok bool) {
+	ctx, cancel := context.WithTimeout(r.Context(), s.slotWait)
+	defer cancel()
+	// A select picks at random, so a cancelled request is checked first.
+	if _, err := cancelled(ctx); err == nil {
+		select {
+		case s.slots <- struct{}{}:
+			var once sync.Once
+			return func() { once.Do(func() { <-s.slots }) }, true
+		case <-ctx.Done():
+		}
+	}
+	err := errBusy
+	if r.Context().Err() != nil {
+		err = errCancelled
+	}
+	writeError(w, http.StatusServiceUnavailable, err.Error())
+	return nil, false
+}
+
+// cancelled reports, as a 503 and an error, that ctx has ended. When ctx is
+// still open, the error is nil.
+func cancelled(ctx context.Context) (int, error) {
+	switch {
+	case ctx.Err() == nil:
+		return 0, nil
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return http.StatusServiceUnavailable, errTimeout
+	}
+	return http.StatusServiceUnavailable, errCancelled
 }
 
 type analyzeRequest struct {
@@ -55,11 +117,17 @@ type result struct {
 }
 
 func (s *server) analyze(w http.ResponseWriter, r *http.Request) {
+	release, ok := s.acquire(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	var req analyzeRequest
 	if !readJSON(w, r, &req) {
 		return
 	}
 	results, code, err := s.run(r.Context(), req)
+	release() // before the response goes to a possibly slow client
 	if err != nil {
 		writeError(w, code, err.Error())
 		return
@@ -67,20 +135,11 @@ func (s *server) analyze(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, results)
 }
 
-// run does the work of one /analyze request. It holds a slot, and frees it
-// before the response goes to a possibly slow client. On failure it returns the
-// status code and the error.
+// run does the work of one /analyze request, within its time budget. The caller
+// holds a slot. On failure it returns the status code and the error.
 func (s *server) run(ctx context.Context, req analyzeRequest) ([]result, int, error) {
-	// A select picks at random, so a cancelled request is checked first.
-	if ctx.Err() != nil {
-		return nil, http.StatusServiceUnavailable, errCancelled
-	}
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	case <-ctx.Done():
-		return nil, http.StatusServiceUnavailable, errCancelled
-	}
+	ctx, stop := context.WithTimeout(ctx, s.timeout)
+	defer stop()
 	if req.Text == nil {
 		return nil, http.StatusBadRequest, errors.New("text is required")
 	}
@@ -88,8 +147,8 @@ func (s *server) run(ctx context.Context, req analyzeRequest) ([]result, int, er
 		return nil, http.StatusBadRequest, errors.New("language is required")
 	}
 	custom, err := compileAdHoc(ctx, req.AdHocRecognizers, req.Language)
-	if ctx.Err() != nil {
-		return nil, http.StatusServiceUnavailable, errCancelled
+	if code, stopped := cancelled(ctx); stopped != nil {
+		return nil, code, stopped
 	}
 	if err != nil {
 		return nil, http.StatusBadRequest, err
@@ -100,8 +159,8 @@ func (s *server) run(ctx context.Context, req analyzeRequest) ([]result, int, er
 	}
 
 	findings, err := s.detector.Detect(ctx, text, req.Language)
-	if ctx.Err() != nil {
-		return nil, http.StatusServiceUnavailable, errCancelled
+	if code, stopped := cancelled(ctx); stopped != nil {
+		return nil, code, stopped
 	}
 	if err != nil {
 		return nil, http.StatusInternalServerError, fmt.Errorf("detection failed: %w", err)
@@ -121,7 +180,12 @@ func (s *server) run(ctx context.Context, req analyzeRequest) ([]result, int, er
 	case errors.Is(err, errTooManyMatches):
 		return nil, http.StatusUnprocessableEntity, err
 	case err != nil:
-		return nil, http.StatusServiceUnavailable, errCancelled
+		code, stopped := cancelled(ctx)
+		if stopped == nil {
+			stopped = err
+			code = http.StatusInternalServerError
+		}
+		return nil, code, stopped
 	}
 	all = append(all, matches...)
 
@@ -131,15 +195,10 @@ func (s *server) run(ctx context.Context, req analyzeRequest) ([]result, int, er
 	})
 	all = dropContained(all)
 
-	starts := runeStarts(text)
+	index := runeStarts(text)
 	for i := range all {
 		// An offset inside a character widens the span to the whole character.
-		start, exact := slices.BinarySearch(starts, all[i].Start)
-		if !exact {
-			start--
-		}
-		end, _ := slices.BinarySearch(starts, all[i].End)
-		all[i].Start, all[i].End = start, end
+		all[i].Start, all[i].End = index.cpFloor(all[i].Start), index.cpCeil(all[i].End)
 	}
 	return all, http.StatusOK, nil
 }
@@ -171,14 +230,55 @@ func dropContained(all []result) []result {
 	})
 }
 
-// runeStarts returns the byte offset of each code point, then len(text). The
-// index in this list is the code point offset.
-func runeStarts(text string) []int {
-	starts := make([]int, 0, len(text)+1)
+// runeIndex converts between byte offsets and code point offsets of one text.
+type runeIndex struct {
+	starts []int // byte offset of each code point, then len(text); nil for ASCII
+	n      int   // code points
+}
+
+// runeStarts indexes text. A pure ASCII text has no table: its offsets are equal.
+func runeStarts(text string) runeIndex {
+	n := utf8.RuneCountInString(text)
+	if n == len(text) {
+		return runeIndex{n: n}
+	}
+	starts := make([]int, 0, n+1)
 	for i := range text {
 		starts = append(starts, i)
 	}
-	return append(starts, len(text))
+	return runeIndex{append(starts, len(text)), n}
+}
+
+// len returns the number of code points.
+func (x runeIndex) len() int { return x.n }
+
+// byteAt returns the byte offset of code point cp.
+func (x runeIndex) byteAt(cp int) int {
+	if x.starts == nil {
+		return cp
+	}
+	return x.starts[cp]
+}
+
+// cpFloor returns the code point that holds byte offset b.
+func (x runeIndex) cpFloor(b int) int {
+	if x.starts == nil {
+		return b
+	}
+	cp, exact := slices.BinarySearch(x.starts, b)
+	if !exact {
+		cp--
+	}
+	return cp
+}
+
+// cpCeil returns the first code point that starts at or after byte offset b.
+func (x runeIndex) cpCeil(b int) int {
+	if x.starts == nil {
+		return b
+	}
+	cp, _ := slices.BinarySearch(x.starts, b)
+	return cp
 }
 
 func health(w http.ResponseWriter, r *http.Request) {

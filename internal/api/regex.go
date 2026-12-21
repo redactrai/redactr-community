@@ -354,6 +354,12 @@ func compileRegex(pattern string) (compiled, error) {
 	if len(pattern) > maxRegexBytes {
 		return compiled{}, fmt.Errorf("longer than %d bytes", maxRegexBytes)
 	}
+	return compileExpr(pattern)
+}
+
+// compileExpr is compileRegex without the limit on the length of the pattern.
+// The program limit still applies.
+func compileExpr(pattern string) (compiled, error) {
 	translated, err := translate(pattern)
 	if err != nil {
 		return compiled{}, err
@@ -372,11 +378,7 @@ func compileRegex(pattern string) (compiled, error) {
 	if err != nil || len(prog.Inst) > maxProgram {
 		return compiled{}, errors.New("the pattern is too large")
 	}
-	re, err := regexp.Compile(expr)
-	if err != nil {
-		return compiled{}, errors.New("cannot compile")
-	}
-	c := compiled{re: re, prog: prog}
+	c := compiled{prog: prog}
 	seen := make([]bool, len(prog.Inst))
 	var walk func(pc uint32)
 	walk = func(pc uint32) {
@@ -395,6 +397,13 @@ func compileRegex(pattern string) (compiled, error) {
 		}
 	}
 	walk(uint32(prog.Start))
+	// Only a pattern without empty matches goes to the standard matcher. The
+	// parse above is not reused: regexp has no way to compile a syntax tree.
+	if !c.nullable {
+		if c.re, err = regexp.Compile(expr); err != nil {
+			return compiled{}, errors.New("cannot compile")
+		}
+	}
 	for _, i := range prog.Inst {
 		if i.Op == syntax.InstEmptyWidth && syntax.EmptyOp(i.Arg)&(syntax.EmptyWordBoundary|syntax.EmptyNoWordBoundary) != 0 {
 			c.boundary = true

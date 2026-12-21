@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -32,21 +33,21 @@ type recognizer struct {
 	DenyList []string `json:"deny_list"`
 }
 
-type adHocPattern struct {
+// adHocRule is one compiled expression of an entity type.
+type adHocRule struct {
 	entity string
 	re     compiled
 	score  float64
 }
 
-type adHocWord struct {
-	entity string
-	re     compiled
+type adHoc struct {
+	patterns []adHocRule
+	words    []adHocRule // one rule matches many deny_list words
 }
 
-type adHoc struct {
-	patterns []adHocPattern
-	words    []adHocWord
-}
+// maxDenyChunk is the largest total size of the deny_list words in one rule, so
+// that one rule stays within the limit of a compiled program.
+const maxDenyChunk = 5000
 
 // compileAdHoc compiles the recognizers that apply to language. Every regex is
 // compiled, also for another language: a bad one must never pass silently.
@@ -56,6 +57,8 @@ func compileAdHoc(ctx context.Context, recs []recognizer, language string) (adHo
 		return a, fmt.Errorf("more than %d ad-hoc recognizers", maxRecognizers)
 	}
 	patterns, words := 0, 0
+	var entities []string // in order of first use
+	denied := map[string][]string{}
 	for _, r := range recs {
 		patterns += len(r.Patterns)
 		words += len(r.DenyList)
@@ -78,24 +81,64 @@ func compileAdHoc(ctx context.Context, recs []recognizer, language string) (adHo
 				return adHoc{}, fmt.Errorf("ad-hoc recognizer %q, pattern %q: unsupported regex: %v", r.Name, p.Name, err)
 			}
 			if applies {
-				a.patterns = append(a.patterns, adHocPattern{r.SupportedEntity, re, p.Score})
+				a.patterns = append(a.patterns, adHocRule{r.SupportedEntity, re, p.Score})
 			}
 		}
 		for _, w := range r.DenyList {
-			if err := ctx.Err(); err != nil {
-				return adHoc{}, err
-			}
 			if w == "" || !applies {
 				continue
 			}
-			re, err := compileRegex(regexp.QuoteMeta(w))
-			if err != nil {
-				return adHoc{}, fmt.Errorf("ad-hoc recognizer %q: unsupported deny_list word: %v", r.Name, err)
+			quoted := regexp.QuoteMeta(w)
+			if len(quoted) > maxRegexBytes {
+				return adHoc{}, fmt.Errorf("ad-hoc recognizer %q: unsupported deny_list word: longer than %d bytes", r.Name, maxRegexBytes)
 			}
-			a.words = append(a.words, adHocWord{r.SupportedEntity, re})
+			if _, ok := denied[r.SupportedEntity]; !ok {
+				entities = append(entities, r.SupportedEntity)
+			}
+			denied[r.SupportedEntity] = append(denied[r.SupportedEntity], quoted)
+		}
+	}
+	// One alternation per entity type, in several rules only when the words are
+	// many or long.
+	for _, entity := range entities {
+		for _, chunk := range chunkWords(denied[entity]) {
+			if err := ctx.Err(); err != nil {
+				return adHoc{}, err
+			}
+			re, err := compileExpr(strings.Join(chunk, "|"))
+			if err != nil {
+				return adHoc{}, fmt.Errorf("ad-hoc deny_list of entity %q: unsupported words: %v", entity, err)
+			}
+			// The longest word wins at one start, so that a shorter word inside it
+			// does not hide it. find still looks for shorter ones at the same start.
+			re.re.Longest()
+			a.words = append(a.words, adHocRule{entity, re, 1})
 		}
 	}
 	return a, nil
+}
+
+// chunkWords splits quoted words into groups of at most maxDenyChunk bytes. A
+// word over the limit has a group of its own.
+func chunkWords(words []string) [][]string {
+	var out [][]string
+	size := 0
+	for _, w := range words {
+		if len(out) == 0 || size+len(w) > maxDenyChunk {
+			out, size = append(out, nil), 0
+		}
+		out[len(out)-1] = append(out[len(out)-1], w)
+		size += len(w) + 1
+	}
+	return out
+}
+
+// add appends m to out. It fails when out is already at limit.
+func add(out []result, limit int, m result) ([]result, error) {
+	if len(out) >= limit {
+		return nil, errTooManyMatches
+	}
+	return append(out, m), nil
 }
 
 // find returns the matches in text, with byte offsets. It fails when there are
@@ -109,16 +152,16 @@ func (a adHoc) find(ctx context.Context, text string, limit int) ([]result, erro
 		}
 	}
 	var out []result
+	var err error
 	for _, p := range a.patterns {
 		matches, err := p.re.findAll(ctx, text, unicodeWords, limit-len(out)+1)
 		if err != nil {
 			return nil, err
 		}
-		if len(matches) > limit-len(out) {
-			return nil, errTooManyMatches
-		}
 		for _, m := range matches {
-			out = append(out, result{p.entity, m[0], m[1], p.score})
+			if out, err = add(out, limit, result{p.entity, m[0], m[1], p.score}); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for _, w := range a.words {
@@ -131,11 +174,21 @@ func (a adHoc) find(ctx context.Context, text string, limit int) ([]result, erro
 				break
 			}
 			start, end := pos+m[0], pos+m[1]
-			if wholeWord(text, start, end) {
-				if len(out) >= limit {
-					return nil, errTooManyMatches
+			// The rule found the longest word at start. If that word is part of a
+			// longer one, a shorter word at the same start can still be whole.
+			for {
+				if wholeWord(text, start, end) {
+					if out, err = add(out, limit, result{w.entity, start, end, w.score}); err != nil {
+						return nil, err
+					}
+					break
 				}
-				out = append(out, result{w.entity, start, end, 1})
+				_, size := utf8.DecodeLastRuneInString(text[start:end])
+				shorter := w.re.re.FindStringIndex(text[start : end-size])
+				if shorter == nil || shorter[0] != 0 {
+					break
+				}
+				end = start + shorter[1]
 			}
 			// Continue one character later: a rejected match can overlap a good one.
 			_, size := utf8.DecodeRuneInString(text[start:])

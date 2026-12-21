@@ -39,7 +39,12 @@ type anonymizeResponse struct {
 	Items []item `json:"items"`
 }
 
-func anonymize(w http.ResponseWriter, r *http.Request) {
+func (s *server) anonymize(w http.ResponseWriter, r *http.Request) {
+	release, ok := s.acquire(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	var req anonymizeRequest
 	if !readJSON(w, r, &req) {
 		return
@@ -60,8 +65,8 @@ func anonymize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	text := *req.Text
-	starts := runeStarts(text)
-	length := len(starts) - 1 // in code points
+	index := runeStarts(text)
+	length := index.len()
 	spans := make([]result, 0, len(req.AnalyzerResults))
 	for i, a := range req.AnalyzerResults {
 		if a.EntityType == "" || a.Start == nil || a.End == nil {
@@ -77,25 +82,43 @@ func anonymize(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The output size is known before it is built: a new_value that is repeated
+	// for many spans can be far larger than the request. As /analyze does, fail
+	// instead of returning part of the result.
+	merged := union(spans)
+	reps := make([]replacement, len(merged))
+	size := len(text)
+	for i, sp := range merged {
+		reps[i].kind, reps[i].text = apply(req.Anonymizers, sp.EntityType)
+		size += len(reps[i].text) - (index.byteAt(sp.End) - index.byteAt(sp.Start))
+		if size > maxBody {
+			writeError(w, http.StatusRequestEntityTooLarge, "the anonymized text is larger than 20 MB")
+			return
+		}
+	}
+
 	var out strings.Builder
-	items := make([]item, 0, len(spans))
+	out.Grow(size)
+	items := make([]item, 0, len(merged))
 	done := 0    // code points of the input already copied
 	written := 0 // code points of the output
-	for _, s := range union(spans) {
-		before := text[starts[done]:starts[s.Start]]
+	for i, sp := range merged {
+		before := text[index.byteAt(done):index.byteAt(sp.Start)]
 		out.WriteString(before)
 		written += utf8.RuneCountInString(before)
 
-		kind, replacement := apply(req.Anonymizers, s.EntityType)
-		out.WriteString(replacement)
-		n := utf8.RuneCountInString(replacement)
-		items = append(items, item{s.EntityType, written, written + n, kind, replacement})
+		n := utf8.RuneCountInString(reps[i].text)
+		out.WriteString(reps[i].text)
+		items = append(items, item{sp.EntityType, written, written + n, reps[i].kind, reps[i].text})
 		written += n
-		done = s.End
+		done = sp.End
 	}
-	out.WriteString(text[starts[done]:])
+	out.WriteString(text[index.byteAt(done):])
+	release() // before the response goes to a possibly slow client
 	writeJSON(w, http.StatusOK, anonymizeResponse{Text: out.String(), Items: items})
 }
+
+type replacement struct{ kind, text string }
 
 // union merges overlapping spans and sorts them. A merged span takes the type of
 // its widest member; on equal width, the higher score, then the earlier start.

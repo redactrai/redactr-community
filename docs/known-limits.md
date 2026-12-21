@@ -57,3 +57,8 @@ so on) matches it.
   words with `.` or `/`, is not found by the entropy rule: it reads as code.
 - Many HTTP clients (Go's `net/http` for one) never send `localhost` or loopback
   addresses to a proxy, also after `redactr allow localhost`.
+
+## Detection service (`redactr serve`)
+
+- The score of a finding is the same for every rule (1.0). A score per rule is not planned.
+- The `Containerfile` base image is not pinned by digest.

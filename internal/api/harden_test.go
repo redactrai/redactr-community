@@ -225,14 +225,14 @@ func TestAnalyze_ConcurrencyLimit(t *testing.T) {
 	d := &slow{release: make(chan struct{})}
 	h := New(d)
 	limit := runtime.GOMAXPROCS(0)
-	done := make(chan int)
-	serve := func(ctx context.Context) {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/analyze", strings.NewReader(`{"text":"a","language":"en"}`)))
-		done <- rec.Code
+	done := make(chan struct{})
+	serve := func(ctx context.Context, wantCode int) {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/analyze", strings.NewReader(`{"text":"a","language":"en"}`))
+		do(t, h, req, wantCode, "application/json", "")
+		done <- struct{}{}
 	}
 	for range limit + 3 {
-		go serve(context.Background())
+		go serve(context.Background(), 200)
 	}
 	for d.running.Load() < int32(limit) {
 		time.Sleep(time.Millisecond)
@@ -240,15 +240,11 @@ func TestAnalyze_ConcurrencyLimit(t *testing.T) {
 	// A cancelled request leaves the queue.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	go serve(ctx)
-	if code := <-done; code != http.StatusServiceUnavailable {
-		t.Errorf("cancelled request: status %d", code)
-	}
+	go serve(ctx, http.StatusServiceUnavailable)
+	<-done
 	close(d.release)
 	for range limit + 3 {
-		if code := <-done; code != 200 {
-			t.Errorf("status %d", code)
-		}
+		<-done
 	}
 	if p := d.peak.Load(); p != int32(limit) {
 		t.Errorf("peak = %d, want %d", p, limit)
