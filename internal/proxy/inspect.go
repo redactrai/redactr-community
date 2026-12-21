@@ -229,6 +229,17 @@ func (h *bodyHandler) text(text string) (string, int) {
 // form scans the values of a urlencoded body and keeps every other byte.
 func (h *bodyHandler) form(text string) (string, int) {
 	pairs := strings.Split(text, "&")
+	exchange := oauthExchange(func(yield func(string) bool) {
+		for _, p := range pairs {
+			k, _, _ := strings.Cut(p, "=")
+			if key, err := url.QueryUnescape(k); err == nil {
+				k = key
+			}
+			if !yield(k) {
+				return
+			}
+		}
+	})
 	total := 0
 	for i, p := range pairs {
 		k, v, ok := strings.Cut(p, "=")
@@ -243,13 +254,14 @@ func (h *bodyHandler) form(text string) (string, int) {
 		if e1 != nil {
 			key = k
 		}
-		// The provider needs OAuth values as sent, as in a JSON body. A "code" is
-		// ambiguous: only credentials go.
+		// The provider needs OAuth values as sent, as in a JSON body. A "code",
+		// "state" or "code_challenge" is ambiguous: inside an OAuth exchange only
+		// credentials go.
 		lk := strings.ToLower(key)
 		if oauthMembers[lk] {
 			continue
 		}
-		credOnly := lk == "code"
+		credOnly := exchange && oauthSharedMembers[lk]
 		val, e2 := url.QueryUnescape(v)
 		if e1 != nil || e2 != nil { // not valid escaping: scan the raw text
 			spans := h.find.SpansKeyed(key, v)

@@ -903,6 +903,25 @@ var oauthMembers = map[string]bool{
 	"actor_token": true, "device_code": true,
 }
 
+// oauthExchangeMembers mark an object or form as an OAuth exchange.
+var oauthExchangeMembers = map[string]bool{"grant_type": true, "redirect_uri": true, "code_verifier": true}
+
+// oauthSharedMembers are OAuth values whose names are also common in ordinary
+// content (a "code" snippet, an app "state"). The provider needs them unchanged
+// only inside an OAuth exchange, and even there a credential with a clear
+// signature is still redacted.
+var oauthSharedMembers = map[string]bool{"code": true, "code_challenge": true, "state": true}
+
+// oauthExchange reports whether one of the member names marks an OAuth exchange.
+func oauthExchange(names func(yield func(string) bool)) bool {
+	found := false
+	names(func(k string) bool {
+		found = oauthExchangeMembers[strings.ToLower(k)]
+		return !found
+	})
+	return found
+}
+
 // request redacts the string members of one API request object. Message content
 // and prompts are redacted in full. Settings, tool definitions and schemas lose
 // only credentials. Every other member (user, metadata, stop_sequences,
@@ -942,6 +961,14 @@ func (r *redactor) request(n *node, top bool) {
 		case key == "body" && kid.object: // a wrapped batch item: {"custom_id": ..., "body": {...}}
 			r.request(kid, false)
 		case skippedMembers[key] || isOpaque(key) || oauthMembers[strings.ToLower(key)]:
+		case kid.str != nil && oauthSharedMembers[strings.ToLower(key)] && oauthExchange(func(y func(string) bool) {
+			for _, k := range n.keys {
+				if !y(k) {
+					return
+				}
+			}
+		}):
+			r.credentials(kid) // an OAuth exchange value: only credentials go
 		case modelListMembers[key]:
 			r.credWalk(kid, key)
 		case idMembers[key], idSuffix(key) && !r.credOnly:
