@@ -778,7 +778,8 @@ func (r *redactor) idWalk(n *node, key string) {
 // would make a login or a token refresh fail.
 var oauthMembers = map[string]bool{
 	"refresh_token": true, "access_token": true, "id_token": true, "client_secret": true,
-	"code_verifier": true, "client_assertion": true,
+	"code_verifier": true, "client_assertion": true, "assertion": true, "subject_token": true,
+	"actor_token": true, "device_code": true,
 }
 
 // request redacts the string members of one API request object. Message content
@@ -819,7 +820,7 @@ func (r *redactor) request(n *node, top bool) {
 			}
 		case key == "body" && kid.object: // a wrapped batch item: {"custom_id": ..., "body": {...}}
 			r.request(kid, false)
-		case skippedMembers[key] || isOpaque(key) || oauthMembers[key]:
+		case skippedMembers[key] || isOpaque(key) || oauthMembers[strings.ToLower(key)]:
 		case idMembers[key]:
 			if r.credOnly {
 				r.credWalk(kid, key)

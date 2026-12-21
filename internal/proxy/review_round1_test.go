@@ -173,3 +173,17 @@ func TestReview_CamelCaseIdInMetadata(t *testing.T) {
 		t.Errorf("rewritten: %s", out)
 	}
 }
+
+func TestReview_FormFreeTextAndJSONAssertion(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	form := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
+	out, n, _ := h.inspect(form, []byte("deploy with AKIAIOSFODNN7EXAMPLE now"))
+	if n == 0 || strings.Contains(string(out), "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("free text in a form: n=%d %s", n, out)
+	}
+	jwt := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+	body := `{"assertion":"` + jwt + `","Refresh_Token":"Zq8wXv2LmT9kPd4Rt7Yb"}`
+	if got := redactBody(t, body); got != body {
+		t.Errorf("rewritten: %s", got)
+	}
+}

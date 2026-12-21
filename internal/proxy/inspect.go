@@ -202,7 +202,11 @@ func (h *bodyHandler) form(text string) (string, int) {
 	total := 0
 	for i, p := range pairs {
 		k, v, ok := strings.Cut(p, "=")
-		if !ok {
+		if !ok { // no "=": free text, not a pair
+			if spans := h.find.Spans(p); len(spans) > 0 {
+				pairs[i] = scanner.Apply(p, spans)
+				total += len(spans)
+			}
 			continue
 		}
 		key, e1 := url.QueryUnescape(k)
@@ -212,7 +216,7 @@ func (h *bodyHandler) form(text string) (string, int) {
 		// The provider needs OAuth values as sent, as in a JSON body. A "code" is
 		// ambiguous: only credentials go.
 		lk := strings.ToLower(key)
-		if oauthMembers[lk] || lk == "assertion" {
+		if oauthMembers[lk] {
 			continue
 		}
 		credOnly := lk == "code"
