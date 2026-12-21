@@ -324,15 +324,16 @@ func validMedia(raw []byte, declared bool) bool {
 	return false
 }
 
-// hasBinaryHead reports a byte that is not printable text within the 512 bytes
+// hasBinaryHead reports a control byte (NUL and the like) within the 512 bytes
 // after the first skip bytes (the magic). A real container has binary header
-// fields there; "magic, then prose" has none and is text.
+// fields there; "magic, then prose" has none and is text. A byte above 0x7f
+// does not count: UTF-8 prose holds such bytes.
 func hasBinaryHead(raw []byte, skip int) bool {
 	if len(raw) <= skip {
 		return false
 	}
 	for _, c := range raw[skip:min(len(raw), skip+512)] {
-		if c < 0x20 && c != '\n' && c != '\r' && c != '\t' || c >= 0x7f {
+		if c < 0x20 && c != '\n' && c != '\r' && c != '\t' || c == 0x7f {
 			return true
 		}
 	}
@@ -515,8 +516,12 @@ func validGIF(raw []byte) bool {
 
 var pdfHeader = regexp.MustCompile(`^%PDF-\d\.\d`)
 
+// pdfTail is the window at the end of a PDF that must hold %%EOF: writers pad
+// a file after it.
+const pdfTail = 64 << 10
+
 func validPDF(raw []byte) bool {
-	return pdfHeader.Match(raw[:min(len(raw), 16)]) && bytes.Contains(raw[max(0, len(raw)-2048):], []byte("%%EOF"))
+	return pdfHeader.Match(raw[:min(len(raw), 16)]) && bytes.Contains(raw[max(0, len(raw)-pdfTail):], []byte("%%EOF"))
 }
 
 func validZip(raw []byte) bool {

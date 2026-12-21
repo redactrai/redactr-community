@@ -114,7 +114,7 @@ func isBinaryType(mt string) bool {
 // fakeMediaText reports data that starts with a media magic but holds plain
 // text after it: not a real container, so it is scanned.
 func fakeMediaText(b []byte) bool {
-	return hasMediaMagic(b) && !hasBinaryHead(b, 8) && !bytes.ContainsRune(b[min(8, len(b)):], 0)
+	return hasMediaMagic(b) && !hasBinaryHead(b, 8) && !bytes.ContainsRune(b[min(8, len(b)):], 0) && !validMedia(b, false)
 }
 
 // inspectPlain scans a decoded body by its media type.
@@ -131,6 +131,11 @@ func (h *bodyHandler) inspectPlain(plain []byte, mt, charset, boundary string, d
 	}
 	if strings.HasPrefix(mt, "multipart/") {
 		return h.multipart(plain, boundary, depth)
+	}
+	// A real container is media whatever its label says (curl -d @img.png sends
+	// a form-urlencoded label): a scan would corrupt it.
+	if validMedia(plain, false) {
+		return plain, 0, errBinary
 	}
 	// A file under octet-stream or SVG may be text (.env, .toml): look at the bytes.
 	// A binary label is not trusted either: text under it is scanned.
