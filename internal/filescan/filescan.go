@@ -321,6 +321,9 @@ func walk(root string, opts Options, scanGit bool, fn func(textFile) error, fail
 		}
 		inGit := gitRoot != "" && strings.HasPrefix(path, gitRoot+string(filepath.Separator))
 		if inGit && !gitFileScanned(path) {
+			if path == real { // the user named this file: say it is not read
+				opts.skipped(ClassGit, name)
+			}
 			return nil
 		}
 		shown := path
@@ -397,6 +400,32 @@ func inURLUserinfo(text string, start int) bool {
 	return urlUserinfoBefore.MatchString(line)
 }
 
+// urlUserinfo returns the userinfo of the URL that holds the span at start:
+// the text from "://" to the first "@" at or after start.
+func urlUserinfo(text string, start int) string {
+	ls := strings.LastIndexByte(text[:start], '\n') + 1
+	head := text[ls:start]
+	i := strings.LastIndex(head, "://")
+	if i < 0 {
+		return ""
+	}
+	rest := text[start:]
+	if j := strings.IndexAny(rest, "@\n"); j >= 0 && rest[j] == '@' {
+		return head[i+3:] + rest[:j]
+	}
+	return head[i+3:]
+}
+
+// credentialSpan reports a span in s that is not an address: a token, a key.
+func credentialSpan(sc *scanner.RegexScanner, s string) bool {
+	for _, sp := range sc.Spans(s) {
+		if sp.Label != "EMAIL" {
+			return true
+		}
+	}
+	return false
+}
+
 // ScanWith is Scan with options. It also reads the config files and the hooks
 // inside .git folders.
 func ScanWith(root string, sc *scanner.RegexScanner, link func(path string), opts Options) ([]Finding, error) {
@@ -410,8 +439,13 @@ func ScanWith(root string, sc *scanner.RegexScanner, link func(path string), opt
 		for _, sp := range sc.Spans(text) {
 			label := sp.Label
 			if file.inGit && label == "EMAIL" {
+				// A user name alone is not a credential: it needs a password or a
+				// userinfo that is itself a credential.
 				if !inURLUserinfo(text, sp.Start) {
 					continue // git stores the user's own address in config: no finding
+				}
+				if ui := urlUserinfo(text, sp.Start); !strings.Contains(ui, ":") && !credentialSpan(sc, ui) {
+					continue
 				}
 				label = "URL-CREDENTIAL" // user[:pass]@host in a remote URL, not an address
 			}
