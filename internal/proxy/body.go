@@ -629,7 +629,7 @@ func (r *redactor) apply(n *node, spans []scanner.Span) {
 // structure.
 func (r *redactor) data(n *node, key string, typedParts bool) {
 	if n.str != nil {
-		if idMembers[key] && key != "metadata" && idShaped(*n.str) {
+		if idValueMember(key) && idShaped(*n.str) {
 			r.credentials(n) // a known id member below an unknown object
 			return
 		}
@@ -880,6 +880,10 @@ func idShaped(s string) bool {
 	return letter
 }
 
+// idValueMember reports an id member whose value is a single id string
+// (metadata holds free-form text and is excluded).
+func idValueMember(key string) bool { return idMembers[key] && key != "metadata" }
+
 // idSuffix reports a member name that ends like an id name: file_id, fileIds.
 func idSuffix(key string) bool {
 	return strings.HasSuffix(key, "_id") || strings.HasSuffix(key, "_ids") || strings.HasSuffix(key, "Id") || strings.HasSuffix(key, "Ids")
@@ -888,7 +892,7 @@ func idSuffix(key string) bool {
 // idWalk scans the strings below n except those that are id-shaped.
 func (r *redactor) idWalk(n *node, key string) {
 	if n.str != nil {
-		if (idMembers[key] && key != "metadata" || idSuffix(key)) && idShaped(*n.str) {
+		if (idValueMember(key) || idSuffix(key)) && idShaped(*n.str) {
 			r.credentials(n) // an id passes, a credential in its place does not
 		} else {
 			r.str(n, key)

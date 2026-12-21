@@ -118,6 +118,16 @@ func encodeUTF16(s string, order int) []byte {
 	return out
 }
 
+// decodeText returns the text of a file: UTF-16 is decoded (raw keeps the file
+// bytes and order its byte order), other data is returned as it is. ok is false
+// for a binary file.
+func decodeText(b []byte) (text, raw []byte, order int, ok bool) {
+	if order = utf16BOM(b); order != 0 {
+		return decodeUTF16(b, order), b, order, true
+	}
+	return b, nil, 0, !looksBinary(b)
+}
+
 // isBinary reports whether the head of a file is binary. UTF-16 text has NUL
 // bytes by design and is text.
 func isBinary(head []byte) bool { return utf16BOM(head) == 0 && looksBinary(head) }
@@ -361,11 +371,8 @@ func walk(root string, opts Options, scanGit bool, fn func(textFile) error, fail
 			failed(err)
 			return nil
 		}
-		order := utf16BOM(b)
-		var raw []byte
-		if order != 0 {
-			raw, b = b, decodeUTF16(b, order)
-		} else if looksBinary(b) {
+		b, raw, order, ok := decodeText(b)
+		if !ok {
 			opts.skipped(ClassBinary, shown)
 			return nil
 		}
@@ -517,11 +524,8 @@ func RedactFile(path string, sc *scanner.RegexScanner) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	order := utf16BOM(b)
-	var raw []byte
-	if order != 0 {
-		raw, b = b, decodeUTF16(b, order)
-	} else if looksBinary(b) {
+	b, raw, order, ok := decodeText(b)
+	if !ok {
 		return 0, nil
 	}
 	return redactBytes(path, b, raw, info.Mode(), order, sc)
