@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,8 +40,8 @@ func TestUpstreamTLSConfigSystemPoolError(t *testing.T) {
 // of the Go default or of GODEBUG cannot drop the post-quantum hybrid.
 func TestUpstreamCurvePreferences(t *testing.T) {
 	got := upstreamTLSConfig().CurvePreferences
-	want := []tls.CurveID{tls.X25519MLKEM768, tls.X25519}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	want := []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384}
+	if !slices.Equal(got, want) {
 		t.Errorf("CurvePreferences = %v, want %v", got, want)
 	}
 }

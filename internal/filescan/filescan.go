@@ -252,7 +252,7 @@ func walk(root string, opts Options, scanGit bool, fn func(textFile) error, fail
 			if path != real {
 				if class := skipClass(d.Name(), opts); class != classNone {
 					opts.skipped(class, path)
-					if d.Name() == gitDir && scanGit && gitRoot == "" {
+					if d.Name() == gitDir && scanGit {
 						gitRoot = path // read its config files and hooks, not its objects
 						return nil
 					}

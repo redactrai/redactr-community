@@ -52,10 +52,16 @@ func newBodyHandler(find Finder) *bodyHandler {
 // the new body and the number of redactions. An error means the body was not
 // inspected; it is returned unchanged.
 func (h *bodyHandler) handleBody(body []byte) ([]byte, int, error) {
+	return h.handleJSON(body, false)
+}
+
+// handleJSON is handleBody. With credOnly, members that are not known request
+// members lose only credentials: it is for hosts that are not listed.
+func (h *bodyHandler) handleJSON(body []byte, credOnly bool) ([]byte, int, error) {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return body, 0, nil
 	}
-	r := &redactor{find: h.find}
+	r := &redactor{find: h.find, credOnly: credOnly}
 	out, err := r.rewrite(body, func(n *node) {
 		if n.object {
 			r.request(n, true)
@@ -219,12 +225,12 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 				return req, nil
 			}
 			status = statusPassthrough
-			uninspected.Add(1)
 			// A websocket upgrade is a GET; only a GET without a body passes.
 			if strict && listed && (websocket || req.Method != http.MethodGet || len(body) > 0) {
 				ctx.UserData = statusBlocked
 				return req, refuse(req, "redactr strict mode", skipped)
 			}
+			uninspected.Add(1)
 		} else if n > 0 {
 			status = statusFull
 			req.Header.Del("Content-Encoding") // the rewritten body is plain
@@ -365,7 +371,7 @@ func upstreamTLSConfig() *tls.Config {
 
 // UpstreamCurves returns the key exchange groups offered to upstream servers.
 func UpstreamCurves() []tls.CurveID {
-	return []tls.CurveID{tls.X25519MLKEM768, tls.X25519}
+	return []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384}
 }
 
 // isOwnCA reports whether file is redactr's own CA certificate file.

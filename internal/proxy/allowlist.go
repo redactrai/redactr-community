@@ -111,6 +111,13 @@ func (a *Allowlist) Exempts(entry string) bool {
 		if strings.HasSuffix("."+strings.TrimPrefix(p, "*."), "."+e) {
 			return true
 		}
+		// An entry such as us-east-1.amazonaws.com names the tail of a glob host
+		// such as bedrock-runtime.*.amazonaws.com.
+		pl, el := strings.Split(p, "."), strings.Split(e, ".")
+		if strings.Contains(p, "*") && !strings.HasPrefix(p, "*.") && len(el) < len(pl) &&
+			globHost(strings.Join(pl[len(pl)-len(el):], "."), e) {
+			return true
+		}
 	}
 	return false
 }

@@ -45,7 +45,7 @@ func (h *bodyHandler) inspectJSON(header http.Header, body []byte) ([]byte, int,
 	if err != nil {
 		return body, 0, err
 	}
-	out, n, err := h.handleBody(plain)
+	out, n, err := h.handleJSON(plain, true)
 	if err != nil || n == 0 {
 		return body, 0, err
 	}
@@ -123,7 +123,9 @@ func (h *bodyHandler) inspectPlain(plain []byte, mt, charset, boundary string, d
 	if strings.HasPrefix(mt, "multipart/") {
 		return h.multipart(plain, boundary, depth)
 	}
-	if isBinaryType(mt) {
+	// A file under octet-stream or SVG may be text (.env, .toml): look at the bytes.
+	ambiguous := mt == "application/octet-stream" || mt == "image/svg+xml"
+	if isBinaryType(mt) && !(ambiguous && looksText(string(plain))) {
 		return plain, 0, errBinary
 	}
 	text, conv, err := toUTF8(plain, charset)
@@ -188,7 +190,7 @@ func (h *bodyHandler) form(text string) (string, int) {
 	total := 0
 	for i, p := range pairs {
 		k, v, ok := strings.Cut(p, "=")
-		if !ok {
+		if !ok || oauthMembers[strings.ToLower(k)] {
 			continue
 		}
 		key, e1 := url.QueryUnescape(k)

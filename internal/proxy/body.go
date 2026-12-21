@@ -137,6 +137,8 @@ type redactor struct {
 	find  Finder
 	edits []edit // in body order
 	count int
+	// credOnly: a member that is not a known request member loses only credentials.
+	credOnly bool
 }
 
 // replace records a new value for the string node.
@@ -729,6 +731,13 @@ var skippedMembers = map[string]bool{
 	"prompt_cache_key": true, "safety_identifier": true, "vector_store_ids": true,
 }
 
+// OAuth members carry a credential that the provider needs unchanged: a rewrite
+// would make a login or a token refresh fail.
+var oauthMembers = map[string]bool{
+	"refresh_token": true, "access_token": true, "id_token": true, "client_secret": true,
+	"code_verifier": true, "client_assertion": true,
+}
+
 // request redacts the string members of one API request object. Message content
 // and prompts are redacted in full. Settings, tool definitions and schemas lose
 // only credentials. Every other member (user, metadata, stop_sequences,
@@ -765,10 +774,12 @@ func (r *redactor) request(n *node, top bool) {
 					r.request(item, false)
 				}
 			}
-		case key == "body": // a wrapped batch item: {"custom_id": ..., "body": {...}}
+		case key == "body" && kid.object: // a wrapped batch item: {"custom_id": ..., "body": {...}}
 			r.request(kid, false)
-		case skippedMembers[key] || isOpaque(key):
-		case settingMembers[key]:
+		case skippedMembers[key] || isOpaque(key) || oauthMembers[key]:
+		case (key == "text" || key == "metadata") && kid.str != nil:
+			r.data(kid, key, false) // a plain string is user text, not a setting
+		case settingMembers[key], r.credOnly:
 			r.credWalk(kid, key)
 		default:
 			r.data(kid, key, false)

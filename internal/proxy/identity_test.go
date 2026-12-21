@@ -27,7 +27,7 @@ func TestE2E_UninspectedIsNotClean(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(upstream.Close)
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
-	resp, err := client.Post(upstream.URL, "application/octet-stream", strings.NewReader("password=hunter2hunter2"))
+	resp, err := client.Post(upstream.URL, "application/octet-stream", strings.NewReader("\x00\x01\xff\xfe"))
 	if err != nil {
 		t.Fatal(err)
 	}

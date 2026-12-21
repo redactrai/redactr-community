@@ -71,6 +71,7 @@ so on) matches it.
   (`sig=`, `X-Amz-Signature=` and so on) pass unchanged.
 - A request body that cannot be read (binary data, an unknown `Content-Encoding`
   or charset, a body over 100 MB when decoded) passes unchanged with
-  `X-Redactr-Status: passthrough`. A base64 multipart part is scanned as text.
+  `X-Redactr-Status: passthrough`. A multipart part with `Content-Transfer-Encoding: base64` or `quoted-printable`
+  is kept as sent and reported as not inspected (strict mode blocks it).
 - Many HTTP clients (Go's `net/http` for one) never send `localhost` or loopback
   addresses to a proxy, also after `redactr allow localhost`.

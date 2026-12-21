@@ -97,3 +97,39 @@ func TestReview_ShiftJISReencodeNoError(t *testing.T) {
 		t.Errorf("n=%d err=%v out=%q", n, err, out)
 	}
 }
+
+func TestReview_OAuthAndOctetStream(t *testing.T) {
+	tok := "sk-ant-ort01-Zq8wXv2LmT9kPd4Rt7YbHn3Js6Fc"
+	body := `{"grant_type":"refresh_token","refresh_token":"` + tok + `","client_secret":"Zq8wXv2LmT9kPd4Rt7YbHn3J"}`
+	if out := redactBody(t, body); out != body {
+		t.Errorf("oauth body rewritten: %s", out)
+	}
+	h := newBodyHandler(scanner.New())
+	form, n, err := h.inspect(http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}, []byte("grant_type=refresh_token&refresh_token="+tok))
+	if n != 0 || err != nil || !strings.Contains(string(form), tok) {
+		t.Errorf("form: n=%d err=%v %s", n, err, form)
+	}
+	mp := "--b\r\nContent-Disposition: form-data; name=f; filename=.env\r\nContent-Type: application/octet-stream\r\n\r\nAWS=AKIAIOSFODNN7EXAMPLE\r\n--b--\r\n"
+	out, n, err := h.inspect(http.Header{"Content-Type": {"multipart/form-data; boundary=b"}}, []byte(mp))
+	if n == 0 || strings.Contains(string(out), "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("octet-stream text part: n=%d err=%v %s", n, err, out)
+	}
+}
+
+func TestReview_UnlistedHostKeepsLoginBody(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	body := `{"username":"a","password":"hunter2hunter2"}`
+	out, n, err := h.inspectJSON(http.Header{"Content-Type": {"application/json"}}, []byte(body))
+	if err != nil || n != 0 || string(out) != body {
+		t.Errorf("n=%d err=%v %s", n, err, out)
+	}
+}
+
+func TestReview_ExemptsGlobTail(t *testing.T) {
+	a := LoadAllowlist("/nonexistent")
+	for _, p := range a.patterns {
+		if strings.Contains(p, "bedrock-runtime.*") && !a.Exempts("us-east-1.amazonaws.com") {
+			t.Errorf("pattern %s: NO_PROXY entry not recognised", p)
+		}
+	}
+}
