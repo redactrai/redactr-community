@@ -193,10 +193,16 @@ func (h *bodyHandler) inspectPlain(plain []byte, mt, charset, boundary string, d
 			out, n = h.text(text)
 		}
 	}
-	if incomplete == nil && isTextType(mt) && strings.ContainsRune(text, 0) {
-		// Text with NUL bytes and no decoder (UTF-16 or UTF-32 without a mark):
-		// the rules cannot match across the NULs, so it is not stamped clean.
-		incomplete = errors.New("NUL bytes in a text body: not fully inspected")
+	if incomplete == nil && (isTextType(mt) || mt == "application/x-www-form-urlencoded") {
+		if strings.ContainsRune(text, 0) {
+			// Text with NUL bytes and no decoder (UTF-16 or UTF-32 without a mark):
+			// the rules cannot match across the NULs, so it is not stamped clean.
+			incomplete = errors.New("NUL bytes in a text body: not fully inspected")
+		} else if !utf8.ValidString(text) {
+			// A binary body under a text label (curl -d @backup.tar.gz): it is
+			// not text, so it is not stamped clean.
+			incomplete = errors.New("invalid UTF-8 in a text body: not fully inspected")
+		}
 	}
 	if lossy && incomplete == nil {
 		// Invalid bytes became U+FFFD: a redaction still goes out, the stray
