@@ -195,7 +195,7 @@ func TestCancelledContextStopsMatching(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := a.find(ctx, "a", 10); err != context.Canceled {
+	if _, err := a.find(ctx, "a", 10, keepAll); err != context.Canceled {
 		t.Errorf("deny list: err = %v", err)
 	}
 	c, err := compileRegex(`\bé`)

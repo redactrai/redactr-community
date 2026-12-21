@@ -141,9 +141,9 @@ func add(out []result, limit int, m result) ([]result, error) {
 	return append(out, m), nil
 }
 
-// find returns the matches in text, with byte offsets. It fails when there are
-// more than limit, or when ctx ends.
-func (a adHoc) find(ctx context.Context, text string, limit int) ([]result, error) {
+// find returns the matches in text, with byte offsets, that keep accepts. It
+// fails when there are more than limit of them, or when ctx ends.
+func (a adHoc) find(ctx context.Context, text string, limit int, keep func(result) bool) ([]result, error) {
 	unicodeWords := false
 	for _, r := range text {
 		if r > unicode.MaxASCII && isWordRune(r) {
@@ -159,8 +159,10 @@ func (a adHoc) find(ctx context.Context, text string, limit int) ([]result, erro
 			return nil, err
 		}
 		for _, m := range matches {
-			if out, err = add(out, limit, result{p.entity, m[0], m[1], p.score}); err != nil {
-				return nil, err
+			if x := (result{p.entity, m[0], m[1], p.score}); keep(x) {
+				if out, err = add(out, limit, x); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -178,8 +180,10 @@ func (a adHoc) find(ctx context.Context, text string, limit int) ([]result, erro
 			// longer one, a shorter word at the same start can still be whole.
 			for {
 				if wholeWord(text, start, end) {
-					if out, err = add(out, limit, result{w.entity, start, end, w.score}); err != nil {
-						return nil, err
+					if x := (result{w.entity, start, end, w.score}); keep(x) {
+						if out, err = add(out, limit, x); err != nil {
+							return nil, err
+						}
 					}
 					break
 				}

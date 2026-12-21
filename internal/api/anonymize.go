@@ -40,15 +40,15 @@ type anonymizeResponse struct {
 }
 
 func (s *server) anonymize(w http.ResponseWriter, r *http.Request) {
+	var req anonymizeRequest
+	if !readJSON(w, r, &req, s.bodyDeadline) {
+		return
+	}
 	release, ok := s.acquire(w, r)
 	if !ok {
 		return
 	}
 	defer release()
-	var req anonymizeRequest
-	if !readJSON(w, r, &req) {
-		return
-	}
 	if req.Text == nil {
 		writeError(w, http.StatusBadRequest, "text is required")
 		return
@@ -65,8 +65,7 @@ func (s *server) anonymize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	text := *req.Text
-	index := runeStarts(text)
-	length := index.len()
+	length := utf8.RuneCountInString(text)
 	spans := make([]result, 0, len(req.AnalyzerResults))
 	for i, a := range req.AnalyzerResults {
 		if a.EntityType == "" || a.Start == nil || a.End == nil {
@@ -82,19 +81,21 @@ func (s *server) anonymize(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The output size is known before it is built: a new_value that is repeated
-	// for many spans can be far larger than the request. As /analyze does, fail
-	// instead of returning part of the result.
+	// The response size is known before it is built: a new_value that is repeated
+	// for many spans can be far larger than the request. The cap is on the final
+	// text plus the item texts. As /analyze does, fail instead of returning part
+	// of the result.
+	index := runeStarts(text)
 	merged := union(spans)
 	reps := make([]replacement, len(merged))
 	size := len(text)
 	for i, sp := range merged {
 		reps[i].kind, reps[i].text = apply(req.Anonymizers, sp.EntityType)
-		size += len(reps[i].text) - (index.byteAt(sp.End) - index.byteAt(sp.Start))
-		if size > maxBody {
-			writeError(w, http.StatusRequestEntityTooLarge, "the anonymized text is larger than 20 MB")
-			return
-		}
+		size += 2*len(reps[i].text) - (index.byteAt(sp.End) - index.byteAt(sp.Start))
+	}
+	if size > maxBody {
+		writeError(w, http.StatusRequestEntityTooLarge, "the anonymized text is larger than 20 MB")
+		return
 	}
 
 	var out strings.Builder

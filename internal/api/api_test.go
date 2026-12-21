@@ -229,3 +229,28 @@ func TestAnalyze_KeepsContainedWithHigherScore(t *testing.T) {
 	analyze(t, h, `{"text":"123456789","language":"en"}`, 200,
 		`[{"entity_type":"X","start":0,"end":9,"score":0.6},{"entity_type":"X","start":2,"end":6,"score":1}]`)
 }
+
+// The limit on matches applies after the entities and score filters.
+func TestAnalyze_MatchLimitAfterFilters(t *testing.T) {
+	var f []detect.Finding
+	for range maxMatches + 50000 {
+		f = append(f, span(0, 1, "PHONE", 1))
+	}
+	for i := range 40 {
+		f = append(f, span(i, i+1, "EMAIL", 1))
+	}
+	text := strings.Repeat("a", 40)
+	body := analyze(t, New(fake{findings: f}), `{"text":"`+text+`","language":"en","entities":["EMAIL_ADDRESS"]}`, 200, "")
+	var res []result
+	if err := json.Unmarshal([]byte(body), &res); err != nil || len(res) != 40 {
+		t.Fatalf("got %d results, err %v", len(res), err)
+	}
+	// The same for ad-hoc matches.
+	rec := `{"name":"r","supported_entity":"X","patterns":[{"regex":"b","score":1}]}`
+	rec2 := `{"name":"e","supported_entity":"Y","patterns":[{"regex":"c","score":1}]}`
+	big := strings.Repeat("b", maxMatches+10) + "cc"
+	body = analyze(t, New(fake{}), `{"text":"`+big+`","language":"en","entities":["Y"],"ad_hoc_recognizers":[`+rec+`,`+rec2+`]}`, 200, "")
+	if err := json.Unmarshal([]byte(body), &res); err != nil || len(res) != 2 {
+		t.Fatalf("ad hoc: got %d results, err %v", len(res), err)
+	}
+}

@@ -34,6 +34,8 @@ const (
 	defaultTimeout = 30 * time.Second
 	// defaultSlotWait is the time that a request waits for a slot.
 	defaultSlotWait = 30 * time.Second
+	// defaultBodyDeadline is the time that a client has to send the request body.
+	defaultBodyDeadline = 30 * time.Second
 )
 
 // New returns the handler for /analyze, /anonymize, /supportedentities and /health.
@@ -45,6 +47,8 @@ func newServer(d detect.Detector) *server {
 		slots:    make(chan struct{}, runtime.GOMAXPROCS(0)),
 		timeout:  defaultTimeout,
 		slotWait: defaultSlotWait,
+
+		bodyDeadline: defaultBodyDeadline,
 	}
 }
 
@@ -62,9 +66,11 @@ type server struct {
 	slots    chan struct{} // one per /analyze or /anonymize request at work
 	timeout  time.Duration // for the analysis of one request
 	slotWait time.Duration // for a free slot
+
+	bodyDeadline time.Duration // for the client to send the request body
 }
 
-// acquire waits for a slot, before the request body is read. On timeout or when
+// acquire waits for a slot, after the request body is read. On timeout or when
 // the client leaves, it writes a 503 and returns false. The release function
 // can be called more than once.
 func (s *server) acquire(w http.ResponseWriter, r *http.Request) (release func(), ok bool) {
@@ -117,15 +123,15 @@ type result struct {
 }
 
 func (s *server) analyze(w http.ResponseWriter, r *http.Request) {
+	var req analyzeRequest
+	if !readJSON(w, r, &req, s.bodyDeadline) {
+		return
+	}
 	release, ok := s.acquire(w, r)
 	if !ok {
 		return
 	}
 	defer release()
-	var req analyzeRequest
-	if !readJSON(w, r, &req) {
-		return
-	}
 	results, code, err := s.run(r.Context(), req)
 	release() // before the response goes to a possibly slow client
 	if err != nil {
@@ -165,17 +171,23 @@ func (s *server) run(ctx context.Context, req analyzeRequest) ([]result, int, er
 	if err != nil {
 		return nil, http.StatusInternalServerError, fmt.Errorf("detection failed: %w", err)
 	}
-	if len(findings) > maxMatches {
-		return nil, http.StatusUnprocessableEntity, errTooManyMatches
+	// The limit on matches counts the results that stay after these filters.
+	keep := func(x result) bool {
+		return x.Score >= req.ScoreThreshold &&
+			(len(req.Entities) == 0 || slices.Contains(req.Entities, x.EntityType))
 	}
-	all := make([]result, 0, len(findings))
+	all := []result{}
 	for _, f := range findings {
 		if f.Start < 0 || f.Start > f.End || f.End > len(text) {
 			return nil, http.StatusInternalServerError, errors.New("detection failed: detector returned an offset out of range")
 		}
-		all = append(all, result{EntityName(f.Label), f.Start, f.End, f.Score})
+		if x := (result{EntityName(f.Label), f.Start, f.End, f.Score}); keep(x) {
+			if all = append(all, x); len(all) > maxMatches {
+				return nil, http.StatusUnprocessableEntity, errTooManyMatches
+			}
+		}
 	}
-	matches, err := custom.find(ctx, text, maxMatches-len(all))
+	matches, err := custom.find(ctx, text, maxMatches-len(all), keep)
 	switch {
 	case errors.Is(err, errTooManyMatches):
 		return nil, http.StatusUnprocessableEntity, err
@@ -189,10 +201,6 @@ func (s *server) run(ctx context.Context, req analyzeRequest) ([]result, int, er
 	}
 	all = append(all, matches...)
 
-	all = slices.DeleteFunc(all, func(x result) bool {
-		return x.Score < req.ScoreThreshold ||
-			(len(req.Entities) > 0 && !slices.Contains(req.Entities, x.EntityType))
-	})
 	all = dropContained(all)
 
 	index := runeStarts(text)
@@ -232,8 +240,8 @@ func dropContained(all []result) []result {
 
 // runeIndex converts between byte offsets and code point offsets of one text.
 type runeIndex struct {
-	starts []int // byte offset of each code point, then len(text); nil for ASCII
-	n      int   // code points
+	starts []int32 // byte offset of each code point, then len(text); nil for ASCII
+	n      int     // code points
 }
 
 // runeStarts indexes text. A pure ASCII text has no table: its offsets are equal.
@@ -242,11 +250,12 @@ func runeStarts(text string) runeIndex {
 	if n == len(text) {
 		return runeIndex{n: n}
 	}
-	starts := make([]int, 0, n+1)
+	// Offsets fit in an int32: a text is at most maxBody bytes.
+	starts := make([]int32, 0, n+1)
 	for i := range text {
-		starts = append(starts, i)
+		starts = append(starts, int32(i))
 	}
-	return runeIndex{append(starts, len(text)), n}
+	return runeIndex{append(starts, int32(len(text))), n}
 }
 
 // len returns the number of code points.
@@ -257,7 +266,7 @@ func (x runeIndex) byteAt(cp int) int {
 	if x.starts == nil {
 		return cp
 	}
-	return x.starts[cp]
+	return int(x.starts[cp])
 }
 
 // cpFloor returns the code point that holds byte offset b.
@@ -265,7 +274,7 @@ func (x runeIndex) cpFloor(b int) int {
 	if x.starts == nil {
 		return b
 	}
-	cp, exact := slices.BinarySearch(x.starts, b)
+	cp, exact := slices.BinarySearch(x.starts, int32(b))
 	if !exact {
 		cp--
 	}
@@ -277,7 +286,7 @@ func (x runeIndex) cpCeil(b int) int {
 	if x.starts == nil {
 		return b
 	}
-	cp, _ := slices.BinarySearch(x.starts, b)
+	cp, _ := slices.BinarySearch(x.starts, int32(b))
 	return cp
 }
 
@@ -290,15 +299,19 @@ func health(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, "Redactr service is up\n")
 }
 
-// readJSON decodes a POST body into v. On failure it writes the error response
-// and returns false.
-func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+// readJSON decodes a POST body into v. The client has the given time to send the
+// body. On failure it writes the error response and returns false.
+func readJSON(w http.ResponseWriter, r *http.Request, v any, deadline time.Duration) bool {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeError(w, http.StatusMethodNotAllowed, "use POST")
 		return false
 	}
+	rc := http.NewResponseController(w)
+	// An error means the server does not support deadlines: read without one.
+	_ = rc.SetReadDeadline(time.Now().Add(deadline))
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	_ = rc.SetReadDeadline(time.Time{})
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
@@ -321,6 +334,9 @@ func writeError(w http.ResponseWriter, code int, message string) {
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
+	if code == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "1")
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false) // keep "<EMAIL_ADDRESS>" readable

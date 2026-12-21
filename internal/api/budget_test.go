@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,17 +29,17 @@ func full(d detect.Detector) (*server, http.Handler) {
 
 func TestAnonymize_OutputTooLarge(t *testing.T) {
 	big := strings.Repeat("x", 1<<20)
-	// 21 spans that do not touch: 21 MB of output from a small body.
+	// 11 spans that do not touch: 11 MB of text and 11 MB of item text from a small body.
 	var parts []string
-	for i := range 21 {
+	for i := range 11 {
 		parts = append(parts, `{"entity_type":"A","start":`+strconv.Itoa(2*i)+`,"end":`+strconv.Itoa(2*i+1)+`}`)
 	}
-	body := `{"text":"` + strings.Repeat("a ", 21) + `","analyzer_results":[` + strings.Join(parts, ",") +
+	body := `{"text":"` + strings.Repeat("a ", 11) + `","analyzer_results":[` + strings.Join(parts, ",") +
 		`],"anonymizers":{"DEFAULT":{"type":"replace","new_value":"` + big + `"}}}`
 	assertError(t, postAnon(t, body, 413, ""), "20 MB")
 
-	// 19 spans (19 MB plus the gaps) stay under the limit.
-	body = `{"text":"` + strings.Repeat("a ", 19) + `","analyzer_results":[` + strings.Join(parts[:19], ",") +
+	// 9 spans (9 MB of text, 9 MB of item text) stay under the limit.
+	body = `{"text":"` + strings.Repeat("a ", 9) + `","analyzer_results":[` + strings.Join(parts[:9], ",") +
 		`],"anonymizers":{"DEFAULT":{"type":"replace","new_value":"` + big + `"}}}`
 	postAnon(t, body, 200, "")
 }
@@ -50,11 +51,73 @@ func TestSlot_AnonymizeAndAnalyze(t *testing.T) {
 	}
 }
 
-func TestSlot_TakenBeforeTheBodyIsRead(t *testing.T) {
+func TestSlot_TakenAfterTheBodyIsRead(t *testing.T) {
 	_, h := full(fake{})
 	for _, path := range []string{"/analyze", "/anonymize"} {
-		call(t, h, http.MethodPost, path, `not json`, 503, "")
+		call(t, h, http.MethodPost, path, `not json`, 400, "")
+		call(t, h, http.MethodGet, path, ``, 405, "")
 	}
+}
+
+func TestBusy_HasRetryAfter(t *testing.T) {
+	_, h := full(fake{})
+	req := httptest.NewRequest(http.MethodPost, "/analyze", strings.NewReader(`{"text":"a","language":"en"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 503 || rec.Header().Get("Retry-After") != "1" {
+		t.Errorf("code %d, Retry-After %q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+}
+
+// A request that stalls its body must not hold the only slot.
+func TestSlot_StalledBodyDoesNotBlock(t *testing.T) {
+	s := newServer(fake{})
+	s.slots = make(chan struct{}, 1)
+	s.slotWait = 50 * time.Millisecond
+	s.bodyDeadline = 300 * time.Millisecond
+	srv := httptest.NewServer(s.handler())
+	defer srv.Close()
+
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	stalled := make(chan int, 1)
+	go func() {
+		resp, err := http.Post(srv.URL+"/analyze", "application/json", pr)
+		if err != nil {
+			stalled <- -1
+			return
+		}
+		resp.Body.Close()
+		stalled <- resp.StatusCode
+	}()
+	go pw.Write([]byte(`{"text":`))
+	time.Sleep(100 * time.Millisecond)
+
+	resp, err := http.Post(srv.URL+"/analyze", "application/json", strings.NewReader(`{"text":"a","language":"en"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Errorf("second request: status %d, want 200", resp.StatusCode)
+	}
+	if code := <-stalled; code != 400 {
+		t.Errorf("stalled request: status %d, want 400", code)
+	}
+}
+
+func TestAnonymize_FinalSizeCounts(t *testing.T) {
+	big := strings.Repeat("x", 1<<20)
+	// 8 replace spans of 1 MB come first. The running size passes 20 MB, but a
+	// redact span then removes 14 MB: the final text and its items are 16 MB.
+	var parts []string
+	for i := range 8 {
+		parts = append(parts, `{"entity_type":"A","start":`+strconv.Itoa(2*i)+`,"end":`+strconv.Itoa(2*i+1)+`}`)
+	}
+	parts = append(parts, `{"entity_type":"B","start":16,"end":`+strconv.Itoa(16+14<<20)+`}`)
+	body := `{"text":"` + strings.Repeat("a ", 8) + strings.Repeat("b", 14<<20) + `","analyzer_results":[` + strings.Join(parts, ",") +
+		`],"anonymizers":{"A":{"type":"replace","new_value":"` + big + `"},"B":{"type":"redact"}}}`
+	postAnon(t, body, 200, "")
 }
 
 func TestSlot_CancelledClientLeavesTheQueue(t *testing.T) {
@@ -100,7 +163,7 @@ func TestAnalyze_TimeBudget(t *testing.T) {
 
 func TestRuneStarts_ASCIIHasNoTable(t *testing.T) {
 	x := runeStarts("abc é")
-	if x.starts == nil || x.len() != 5 {
+	if x.starts == nil || x.len() != 5 || x.byteAt(5) != 6 {
 		t.Fatalf("non-ASCII: %+v", x)
 	}
 	a := runeStarts("abc")
@@ -197,7 +260,7 @@ func TestDenyList_SameAsOneRegexPerWord(t *testing.T) {
 		t.Errorf("got %d word rules for one entity, want 1", len(a.words))
 	}
 	for _, text := range texts {
-		got, err := a.find(context.Background(), text, maxMatches)
+		got, err := a.find(context.Background(), text, maxMatches, keepAll)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -217,8 +280,10 @@ func TestDenyList_ManyWordsOfOneEntityStayWithinTheProgramLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := a.find(context.Background(), "x "+words[999]+" "+words[0]+" y", maxMatches)
+	got, err := a.find(context.Background(), "x "+words[999]+" "+words[0]+" y", maxMatches, keepAll)
 	if err != nil || len(got) != 2 {
 		t.Fatalf("got %v, %v", got, err)
 	}
 }
+
+func keepAll(result) bool { return true }

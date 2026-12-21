@@ -62,3 +62,5 @@ so on) matches it.
 
 - The score of a finding is the same for every rule (1.0). A score per rule is not planned.
 - The `Containerfile` base image is not pinned by digest.
+- The service has no authentication.
+- A request time budget is checked between rules and words. One regex pass over a very large text cannot be stopped in the middle; pathological ad-hoc patterns on a 20 MB text can hold a slot longer than 30 s. Run `redactr serve` on loopback or behind an authenticated gateway.
