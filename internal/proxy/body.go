@@ -3,8 +3,10 @@ package proxy
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"hash/crc32"
 	"io"
 	"regexp"
 	"strings"
@@ -29,13 +31,31 @@ type node struct {
 	object     bool
 }
 
+// field returns the member with this name. With duplicate names it returns the
+// last one: that is the one that Go's JSON decoder (and most others) keep.
 func (n *node) field(key string) *node {
-	for i, k := range n.keys {
-		if k == key {
+	for i := len(n.keys) - 1; i >= 0; i-- {
+		if n.keys[i] == key {
 			return n.kids[i]
 		}
 	}
 	return nil
+}
+
+// typ returns the "type" member. When the name occurs more than once, parsers
+// disagree on which one counts: the result is empty, so that the object is
+// scanned as ordinary content and not skipped as a typed part.
+func (n *node) typ() string {
+	seen := 0
+	for _, k := range n.keys {
+		if k == "type" {
+			seen++
+		}
+	}
+	if seen > 1 {
+		return ""
+	}
+	return n.text("type")
 }
 
 func (n *node) text(key string) string {
@@ -210,10 +230,12 @@ func declaredMedia(obj *node) bool {
 }
 
 // isMediaPayload reports a whole-string base64 value (or a base64 data URL)
-// that is media: it starts with media magic bytes, or a declared media type
-// (declared, or the MIME of the data URL) covers 256 characters of base64. A bare
-// MPEG or ADTS sync is too short to prove media: it needs the declared type. Only
-// that is opaque: a rule would break it. Member names decide nothing.
+// that is media. The bytes must decode and validate as a known media format
+// (header and structure, see validMedia). A declared media type (declared, or the
+// MIME of the data URL) alone is not enough: a payload of text under
+// "image/png" is scanned. A bare MPEG or ADTS sync is too short to prove media:
+// it needs the declared type. Only that is opaque: a rule would break it. Member
+// names decide nothing.
 func isMediaPayload(s string, declared bool) bool {
 	if strings.HasPrefix(s, "data:") {
 		head, _, found := strings.Cut(s[:min(len(s), 200)], ",")
@@ -226,12 +248,220 @@ func isMediaPayload(s string, declared bool) bool {
 	if len(s) < 16 || !isBase64(s) && !isBase64(urlAlphabet.Replace(s)) {
 		return false
 	}
-	if declared && len(s) >= 256 {
-		return true
-	}
+	// Decode the head first: a payload without media magic and without a
+	// declared type is not media, and need not be decoded whole.
 	head := urlAlphabet.Replace(strings.NewReplacer("\r", "", "\n", "").Replace(s[:min(len(s), 64)]))
-	raw, _ := base64.StdEncoding.DecodeString(head[:len(head)/4*4])
-	return hasMediaMagic(raw)
+	headRaw, _ := base64.StdEncoding.DecodeString(head[:len(head)/4*4])
+	magic := hasMediaMagic(headRaw) || bytes.HasPrefix(headRaw, []byte("PK\x03\x04"))
+	if !magic && !(declared && len(s) >= 256) {
+		return false
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(urlAlphabet.Replace(strings.NewReplacer("\r", "", "\n", "").Replace(s)), "="))
+	if err != nil {
+		return false
+	}
+	return validMedia(raw, declared)
+}
+
+// validMedia reports whether raw is really a medium of a known format: the
+// header and the structure must hold. Data that merely starts with media magic,
+// or that is declared as media, is not enough: text after a PNG signature is text.
+func validMedia(raw []byte, declared bool) bool {
+	switch {
+	case bytes.HasPrefix(raw, []byte("\x89PNG\r\n\x1a\n")):
+		return validPNG(raw)
+	case bytes.HasPrefix(raw, []byte("\xff\xd8\xff")):
+		return validJPEG(raw)
+	case bytes.HasPrefix(raw, []byte("GIF87a")), bytes.HasPrefix(raw, []byte("GIF89a")):
+		return validGIF(raw)
+	case bytes.HasPrefix(raw, []byte("%PDF-")):
+		return validPDF(raw)
+	case len(raw) >= 12 && string(raw[:4]) == "RIFF" && strings.Contains("WEBP WAVE AVI ", string(raw[8:12])):
+		// The chunk size covers the file after the first 8 bytes (plus 1 pad byte).
+		size := int(binary.LittleEndian.Uint32(raw[4:8]))
+		return size+8 == len(raw) || size+9 == len(raw)
+	case len(raw) >= 14 && raw[0] == 'B' && raw[1] == 'M':
+		// BMP: the header holds the file size. Pixel data may look like text.
+		return int(binary.LittleEndian.Uint32(raw[2:6])) == len(raw) && hasMediaMagic(raw)
+	case bytes.HasPrefix(raw, []byte("PK\x03\x04")):
+		return declared && validZip(raw)
+	case bytes.HasPrefix(raw, []byte("II*\x00")), bytes.HasPrefix(raw, []byte("MM\x00*")):
+		// TIFF: the first directory must lie inside the data. Pixels may look like text.
+		var off uint32
+		if raw[0] == 'I' && len(raw) >= 8 {
+			off = binary.LittleEndian.Uint32(raw[4:8])
+		} else if len(raw) >= 8 {
+			off = binary.BigEndian.Uint32(raw[4:8])
+		}
+		return off >= 8 && int(off)+2 <= len(raw)
+	case bytes.HasPrefix(raw, []byte("\x00\x00\x01\x00")):
+		// ICO: a small image count, and the first entry inside the data.
+		return len(raw) >= 22 && binary.LittleEndian.Uint16(raw[4:6]) > 0 && binary.LittleEndian.Uint16(raw[4:6]) < 256 &&
+			int(binary.LittleEndian.Uint32(raw[18:22])) < len(raw)
+	case hasMediaMagic(raw), declared && hasAudioSync(raw), declared:
+		// Other compressed containers (audio, video, OLE): no readable text run.
+		return !looksLikeText(raw)
+	}
+	return false
+}
+
+// hasAudioSync reports an MPEG audio or ADTS frame sync.
+func hasAudioSync(raw []byte) bool {
+	return len(raw) >= 2 && raw[0] == 0xff && raw[1]&0xe0 == 0xe0
+}
+
+// looksLikeText reports a long run of printable ASCII with varied characters.
+// Compressed media has none; a hidden secret in text does. A flat run (the same
+// few bytes) is pixel or sample data, not text.
+func looksLikeText(raw []byte) bool {
+	const minRun, minDistinct = 64, 16
+	start := 0
+	check := func(end int) bool {
+		if end-start < minRun {
+			return false
+		}
+		var seen [256]bool
+		d := 0
+		for _, c := range raw[start:end] {
+			if !seen[c] {
+				seen[c] = true
+				d++
+			}
+		}
+		return d >= minDistinct
+	}
+	for i, c := range raw {
+		if c >= 0x20 && c < 0x7f || c == '\n' || c == '\r' || c == '\t' {
+			continue
+		}
+		if check(i) {
+			return true
+		}
+		start = i + 1
+	}
+	return check(len(raw))
+}
+
+func validPNG(raw []byte) bool {
+	pos := 8
+	first := true
+	for pos+12 <= len(raw) {
+		n := int(binary.BigEndian.Uint32(raw[pos:]))
+		if n < 0 || n > len(raw)-pos-12 {
+			return false
+		}
+		typ := raw[pos+4 : pos+8]
+		for _, c := range typ {
+			if c < 'A' || c > 'z' || c > 'Z' && c < 'a' {
+				return false
+			}
+		}
+		if first && (string(typ) != "IHDR" || n != 13) {
+			return false
+		}
+		first = false
+		if crc32.ChecksumIEEE(raw[pos+4:pos+8+n]) != binary.BigEndian.Uint32(raw[pos+8+n:]) {
+			return false
+		}
+		pos += 12 + n
+		if string(typ) == "IEND" {
+			return !looksLikeText(raw[pos:])
+		}
+	}
+	return false
+}
+
+func validJPEG(raw []byte) bool {
+	pos := 2
+	for pos+2 <= len(raw) {
+		if raw[pos] != 0xff {
+			return false
+		}
+		m := raw[pos+1]
+		switch {
+		case m == 0xff: // fill byte
+			pos++
+			continue
+		case m == 0xd9: // EOI
+			return !looksLikeText(raw[pos+2:])
+		case m == 0x01 || m >= 0xd0 && m <= 0xd8:
+			pos += 2
+			continue
+		case m == 0x00:
+			return false
+		}
+		if pos+4 > len(raw) {
+			return false
+		}
+		l := int(binary.BigEndian.Uint16(raw[pos+2:]))
+		if l < 2 || pos+2+l > len(raw) {
+			return false
+		}
+		pos += 2 + l
+		if m == 0xda { // entropy-coded data runs to the next real marker
+			for pos+1 < len(raw) && !(raw[pos] == 0xff && raw[pos+1] != 0x00 && !(raw[pos+1] >= 0xd0 && raw[pos+1] <= 0xd7)) {
+				pos++
+			}
+		}
+	}
+	return false
+}
+
+func validGIF(raw []byte) bool {
+	if len(raw) < 13 {
+		return false
+	}
+	pos := 13
+	if raw[10]&0x80 != 0 {
+		pos += 3 << (raw[10]&7 + 1)
+	}
+	skipBlocks := func() bool {
+		for pos < len(raw) {
+			n := int(raw[pos])
+			pos += 1 + n
+			if n == 0 {
+				return pos <= len(raw)
+			}
+		}
+		return false
+	}
+	for pos < len(raw) {
+		switch raw[pos] {
+		case 0x3b:
+			return !looksLikeText(raw[pos+1:])
+		case 0x21:
+			pos += 2
+			if !skipBlocks() {
+				return false
+			}
+		case 0x2c:
+			if pos+10 > len(raw) {
+				return false
+			}
+			flags := raw[pos+9]
+			pos += 10
+			if flags&0x80 != 0 {
+				pos += 3 << (flags&7 + 1)
+			}
+			pos++ // LZW minimum code size
+			if !skipBlocks() {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+var pdfHeader = regexp.MustCompile(`^%PDF-\d\.\d`)
+
+func validPDF(raw []byte) bool {
+	return pdfHeader.Match(raw[:min(len(raw), 16)]) && bytes.Contains(raw[max(0, len(raw)-2048):], []byte("%%EOF"))
+}
+
+func validZip(raw []byte) bool {
+	return bytes.Contains(raw[max(0, len(raw)-65600):], []byte("PK\x05\x06"))
 }
 
 // str redacts one string value. key, when set, is its member name in tool data:
@@ -292,7 +522,7 @@ func (r *redactor) data(n *node, key string, typedParts bool) {
 		return
 	}
 	if typedParts {
-		if t := n.text("type"); strings.HasPrefix(t, "input_") || t == "computer_screenshot" {
+		if t := n.typ(); strings.HasPrefix(t, "input_") || t == "computer_screenshot" {
 			r.content(n)
 			return
 		}
@@ -359,6 +589,37 @@ var (
 // isToken reports whether s can be a keyword such as "csv" or "image/png".
 func isToken(s string) bool { return len(s) <= 64 && !strings.ContainsAny(s, " \t\r\n") }
 
+// schemaKeywords hold schema syntax that a rewrite would break.
+var schemaKeywords = map[string]bool{"$schema": true, "$ref": true, "$id": true, "$anchor": true, "pattern": true}
+
+// credWalk redacts only credentials, in every string below n. It is for members
+// that the provider reads and that other rules would break: tool and function
+// definitions, schemas, identifiers, settings. Opaque members stay unscanned.
+func (r *redactor) credWalk(n *node, key string) {
+	if n.str != nil {
+		if !isOpaque(key) && !schemaKeywords[key] {
+			r.credentials(n)
+		}
+		return
+	}
+	declared, known := false, false
+	for i, kid := range n.kids {
+		k := key
+		if n.object {
+			k = n.keys[i]
+			if kid.str != nil {
+				if !known {
+					known, declared = true, declaredMedia(n)
+				}
+				if isMediaPayload(*kid.str, declared) {
+					continue
+				}
+			}
+		}
+		r.credWalk(kid, k)
+	}
+}
+
 // content redacts message content: any string that is not structural.
 func (r *redactor) content(n *node) {
 	if n.str != nil {
@@ -372,7 +633,7 @@ func (r *redactor) content(n *node) {
 		return
 	}
 	// Signed or encrypted reasoning: any change makes the provider reject it.
-	switch t := n.text("type"); {
+	switch t := n.typ(); {
 	case t == "thinking", t == "redacted_thinking", t == "reasoning",
 		strings.HasPrefix(t, "reasoning."): // reasoning_details entries
 		return
@@ -392,6 +653,8 @@ func (r *redactor) content(n *node) {
 		case schemaMembers[key]:
 			if kid.str != nil { // a schema is an object or a list
 				r.str(kid, "")
+			} else {
+				r.credWalk(kid, key)
 			}
 		case tokenMembers[key]:
 			// An object here is a response format, which is a schema.
@@ -401,6 +664,8 @@ func (r *redactor) content(n *node) {
 				r.str(kid, "")
 			}
 		case structural[key] || strings.HasSuffix(key, "_pointer"):
+			// Provider identifiers: only credential rules run, so an id stays intact.
+			r.credWalk(kid, key)
 		case isOpaque(key) && kid.str != nil:
 		case (key == "variables" || key == "attributes" || key == "output") && kid.object:
 			r.data(kid, "", true)
@@ -428,35 +693,57 @@ func (r *redactor) system(n *node) {
 		r.content(n)
 	default:
 		for _, block := range n.kids {
-			if block.text("type") != "text" || !isMarker(block.field("text")) {
+			if block.typ() != "text" || !isMarker(block.field("text")) {
 				r.content(block)
 			}
 		}
 	}
 }
 
-// request redacts the user-content fields of one API request object. Everything
-// else (model, tools, metadata, ...) is left untouched. top marks the body's own
-// object, as opposed to a request wrapped inside it.
+// Top-level members of a request that hold settings, tool definitions or
+// schemas: the provider reads them, so only credentials are redacted in them.
+var settingMembers = map[string]bool{
+	"tools": true, "tool_choice": true, "functions": true, "function_call": true, "response_format": true,
+	"text": true, "output_config": true, "output_format": true, "context_management": true, "mcp_servers": true,
+	"thinking": true, "reasoning": true, "stream_options": true, "toolConfig": true, "tool_config": true,
+	"generationConfig": true, "generation_config": true, "safetySettings": true, "safety_settings": true,
+	"cachedContent": true, "cache_control": true, "container": true, "betas": true, "include": true,
+	"modalities": true, "audio": true, "web_search_options": true, "audio_config": true,
+}
+
+// Top-level members that name a model or a version. They are never user text, and
+// the entropy rule would rewrite a name such as claude-sonnet-4-5-20250929.
+var skippedMembers = map[string]bool{
+	"model": true, "anthropic_version": true, "anthropic_beta": true, "service_tier": true,
+	"previous_response_id": true, "conversation": true, "custom_id": true, "id": true,
+	"model_version": true, "modelVersion": true, "responseId": true,
+}
+
+// request redacts the string members of one API request object. Message content
+// and prompts are redacted in full. Settings, tool definitions and schemas lose
+// only credentials. Every other member (user, metadata, stop_sequences,
+// extra_body ...) is scanned too, except a short list of model and version names.
+// top marks the body's own object, as opposed to a request wrapped inside it.
 func (r *redactor) request(n *node, top bool) {
 	if !n.object {
 		return
 	}
 	for i, kid := range n.kids {
-		switch n.keys[i] {
-		case "system":
+		switch key := n.keys[i]; {
+		case key == "system":
 			if top {
 				r.system(kid)
 			} else {
 				r.content(kid)
 			}
-		case "instructions", "prompt", "suffix", "input", "messages", "contents", "content",
-			"prediction", "systemInstruction", "system_instruction":
+		case key == "instructions", key == "prompt", key == "suffix", key == "input", key == "messages",
+			key == "contents", key == "content", key == "prediction", key == "systemInstruction",
+			key == "system_instruction":
 			r.content(kid)
-		case "request", "batch", "input_config", "inputConfig", // Gemini wrappers
-			"generateContentRequest", "generate_content_request": // countTokens
+		case key == "request", key == "batch", key == "input_config", key == "inputConfig", // Gemini wrappers
+			key == "generateContentRequest", key == "generate_content_request": // countTokens
 			r.request(kid, false)
-		case "requests": // batches
+		case key == "requests": // batches
 			if kid.object { // Gemini nests requests.requests
 				r.request(kid, false)
 				continue
@@ -468,6 +755,11 @@ func (r *redactor) request(n *node, top bool) {
 					r.request(item, false)
 				}
 			}
+		case skippedMembers[key] || isOpaque(key):
+		case settingMembers[key]:
+			r.credWalk(kid, key)
+		default:
+			r.data(kid, key, false)
 		}
 	}
 }
