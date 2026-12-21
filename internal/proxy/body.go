@@ -780,10 +780,13 @@ func (r *redactor) content(n *node) {
 				r.credWalk(kid, key)
 			}
 		case tokenMembers[key]:
-			// An object here is a response format, which is a schema.
-			if kid.str != nil && isToken(*kid.str) {
+			// An object here is a response format, which is a schema: only credentials.
+			switch {
+			case kid.str == nil:
+				r.credWalk(kid, key)
+			case isToken(*kid.str):
 				r.credentials(kid)
-			} else if kid.str != nil {
+			default:
 				r.str(kid, "")
 			}
 		case structural[key] || strings.HasSuffix(key, "_pointer"):
