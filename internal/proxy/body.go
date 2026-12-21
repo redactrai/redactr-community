@@ -718,7 +718,7 @@ var settingMembers = map[string]bool{
 	"thinking": true, "reasoning": true, "stream_options": true, "toolConfig": true, "tool_config": true,
 	"generationConfig": true, "generation_config": true, "safetySettings": true, "safety_settings": true,
 	"cachedContent": true, "cache_control": true, "container": true, "betas": true, "include": true,
-	"metadata": true, "modalities": true, "audio": true, "web_search_options": true, "audio_config": true,
+	"modalities": true, "audio": true, "web_search_options": true, "audio_config": true,
 }
 
 // Top-level members that name a model or a version. They are never user text, and
@@ -727,8 +727,51 @@ var skippedMembers = map[string]bool{
 	"model": true, "anthropic_version": true, "anthropic_beta": true, "service_tier": true,
 	"previous_response_id": true, "conversation": true, "custom_id": true, "id": true,
 	"model_version": true, "modelVersion": true, "responseId": true,
-	"user_id": true, "session_id": true, "thread_id": true, "assistant_id": true, "run_id": true,
-	"prompt_cache_key": true, "safety_identifier": true, "vector_store_ids": true,
+}
+
+// idMembers hold identifiers and free-form metadata. A value that has the shape
+// of an id passes: a rewrite would break attribution or the lookup. Any other
+// value (an email, a sentence) is scanned in full.
+var idMembers = map[string]bool{
+	"metadata": true, "user_id": true, "session_id": true, "thread_id": true, "assistant_id": true,
+	"run_id": true, "prompt_cache_key": true, "safety_identifier": true, "vector_store_ids": true,
+}
+
+// idShaped reports a token of id characters with a letter in it.
+func idShaped(s string) bool {
+	if len(s) < 8 || len(s) > 512 {
+		return false
+	}
+	letter := false
+	for _, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z':
+			letter = true
+		case c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' || c == ':':
+		default:
+			return false
+		}
+	}
+	return letter
+}
+
+// idWalk scans the strings below n except those that are id-shaped.
+func (r *redactor) idWalk(n *node, key string) {
+	if n.str != nil {
+		if idShaped(*n.str) {
+			r.credentials(n) // an id passes, a credential in its place does not
+		} else {
+			r.str(n, key)
+		}
+		return
+	}
+	for i, kid := range n.kids {
+		k := key
+		if n.object {
+			k = n.keys[i]
+		}
+		r.idWalk(kid, k)
+	}
 }
 
 // OAuth members carry a credential that the provider needs unchanged: a rewrite
@@ -777,7 +820,13 @@ func (r *redactor) request(n *node, top bool) {
 		case key == "body" && kid.object: // a wrapped batch item: {"custom_id": ..., "body": {...}}
 			r.request(kid, false)
 		case skippedMembers[key] || isOpaque(key) || oauthMembers[key]:
-		case (key == "text" || key == "metadata") && kid.str != nil:
+		case idMembers[key]:
+			if r.credOnly {
+				r.credWalk(kid, key)
+			} else {
+				r.idWalk(kid, key)
+			}
+		case (key == "text") && kid.str != nil && !r.credOnly:
 			r.data(kid, key, false) // a plain string is user text, not a setting
 		case settingMembers[key], r.credOnly:
 			r.credWalk(kid, key)

@@ -45,12 +45,23 @@ func TestReview_MultipartPartialFailureKeepsRedactions(t *testing.T) {
 	}
 }
 
-func TestReview_TransferEncodedPartReported(t *testing.T) {
+func TestReview_TransferEncodedPartDecodedAndRedacted(t *testing.T) {
 	h := newBodyHandler(scanner.New())
 	body := "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\nQUtJQUlPU0ZPRE5ON0VYQU1QTEU=\r\n--b--\r\n"
 	hdr := http.Header{"Content-Type": {"multipart/form-data; boundary=b"}}
-	if _, _, err := h.inspect(hdr, []byte(body)); err == nil {
-		t.Error("a base64 part must be reported as not inspected")
+	out, n, err := h.inspect(hdr, []byte(body))
+	if n == 0 || err != nil || strings.Contains(string(out), "QUtJQUlPU0ZPRE5ON0VYQU1QTEU=") {
+		t.Errorf("n=%d err=%v %s", n, err, out)
+	}
+	if _, _, err := h.inspect(hdr, []byte(strings.Replace(body, "QUtJ", "!!!!", 1))); err == nil {
+		t.Error("an undecodable part must be reported")
+	}
+}
+
+func TestReview_MetadataPIIScannedIdsKept(t *testing.T) {
+	out := redactBody(t, `{"metadata":{"customer":"jane.doe@corp-example.com","user_id":"user_9f2c4e7a1b8d3056_session_ab12"}}`)
+	if strings.Contains(out, "jane.doe@corp-example.com") || !strings.Contains(out, "user_9f2c4e7a1b8d3056_session_ab12") {
+		t.Errorf("out: %s", out)
 	}
 }
 
@@ -89,12 +100,11 @@ func TestReview_SignedURLAndJWTHeadersUntouched(t *testing.T) {
 	}
 }
 
-func TestReview_ShiftJISReencodeNoError(t *testing.T) {
+func TestReview_InvalidLegacyBytesNotInspected(t *testing.T) {
 	h := newBodyHandler(scanner.New())
 	hdr := http.Header{"Content-Type": {"text/plain; charset=shift_jis"}}
-	out, n, err := h.inspect(hdr, []byte("AKIAIOSFODNN7EXAMPLE \xff"))
-	if err != nil || n == 0 || strings.Contains(string(out), "AKIAIOSFODNN7EXAMPLE") {
-		t.Errorf("n=%d err=%v out=%q", n, err, out)
+	if _, _, err := h.inspect(hdr, []byte("AKIAIOSFODNN7EXAMPLE \xff")); err == nil {
+		t.Error("invalid bytes must be reported, not rewritten")
 	}
 }
 

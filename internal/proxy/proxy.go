@@ -72,6 +72,10 @@ func (h *bodyHandler) handleJSON(body []byte, credOnly bool) ([]byte, int, error
 			raw := string(body[n.start:n.end])
 			n.str = &raw
 		}
+		if credOnly {
+			r.credWalk(n, "")
+			return
+		}
 		r.data(n, "", false)
 	})
 	if err != nil {

@@ -43,10 +43,10 @@ func CAKeyPath() string { return filepath.Join(Dir(), "ca.key") }
 // ProxyStatePath stores the snapshot of prior system-proxy settings (for revert).
 func ProxyStatePath() string { return filepath.Join(Dir(), "proxy-state.json") }
 
-// DaemonPath stores the running daemon's pid/port.
 // LogPath is the proxy daemon log file.
 func LogPath() string { return filepath.Join(Dir(), "proxy.log") }
 
+// DaemonPath stores the running daemon's pid/port.
 func DaemonPath() string { return filepath.Join(Dir(), "daemon.json") }
 
 func Load() Config {

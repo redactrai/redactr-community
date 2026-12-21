@@ -1,7 +1,9 @@
 package filescan
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -426,6 +428,11 @@ func redactBytes(path string, b []byte, mode fs.FileMode, order int, sc *scanner
 	}
 	out := []byte(red)
 	if order != 0 {
+		// Write back only a file that decodes without loss: an odd trailing byte
+		// or a lone surrogate would change bytes other than the secret.
+		if orig, err := os.ReadFile(path); err != nil || !bytes.Equal(encodeUTF16(string(b), order), orig) {
+			return 0, fmt.Errorf("%s: UTF-16 file does not round-trip: not redacted", path)
+		}
 		out = encodeUTF16(red, order)
 	}
 	return n, os.WriteFile(path, out, mode)

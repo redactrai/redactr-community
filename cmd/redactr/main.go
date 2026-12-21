@@ -45,6 +45,9 @@ func caPaths() (string, string) {
 
 func main() {
 	config.Migrate()
+	if _, err := os.Stat(config.Dir()); err == nil {
+		config.Tighten() // repair modes from older versions, for every command
+	}
 	cmd := "start"
 	if len(os.Args) > 1 {
 		cmd = os.Args[1]

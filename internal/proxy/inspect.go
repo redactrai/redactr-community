@@ -2,10 +2,12 @@ package proxy
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"net/http"
 	"net/url"
 	"strings"
@@ -125,8 +127,11 @@ func (h *bodyHandler) inspectPlain(plain []byte, mt, charset, boundary string, d
 	}
 	// A file under octet-stream or SVG may be text (.env, .toml): look at the bytes.
 	ambiguous := mt == "application/octet-stream" || mt == "image/svg+xml"
-	if isBinaryType(mt) && !(ambiguous && looksText(string(plain))) {
-		return plain, 0, errBinary
+	if isBinaryType(mt) {
+		sniffed, _, err := toUTF8(plain, charset)
+		if !ambiguous || err != nil || !looksText(sniffed) {
+			return plain, 0, errBinary
+		}
 	}
 	text, conv, err := toUTF8(plain, charset)
 	if err != nil {
@@ -190,10 +195,13 @@ func (h *bodyHandler) form(text string) (string, int) {
 	total := 0
 	for i, p := range pairs {
 		k, v, ok := strings.Cut(p, "=")
-		if !ok || oauthMembers[strings.ToLower(k)] {
+		if !ok {
 			continue
 		}
 		key, e1 := url.QueryUnescape(k)
+		if lk := strings.ToLower(key); e1 == nil && (oauthMembers[lk] || lk == "code" || lk == "assertion") {
+			continue
+		}
 		val, e2 := url.QueryUnescape(v)
 		if e1 != nil || e2 != nil { // not valid escaping: scan the raw text
 			if spans := h.find.Spans(v); len(spans) > 0 {
@@ -267,6 +275,10 @@ func toUTF8(b []byte, charset string) (string, func(string) ([]byte, error), err
 	if err != nil {
 		return "", nil, err
 	}
+	// Invalid input became U+FFFD: writing the text back would change those bytes.
+	if bytes.ContainsRune(dec, utf8.RuneError) && !bytes.Contains(b, []byte("\xef\xbf\xbd")) {
+		return "", nil, errors.New("invalid bytes for charset " + charset + ": not inspected")
+	}
 	back := func(s string) ([]byte, error) {
 		// A character that the charset lacks becomes an HTML escape: no error.
 		out, err := encoding.HTMLEscapeUnsupported(enc.NewEncoder()).Bytes([]byte(s))
@@ -284,6 +296,44 @@ func mustEncoding(name string) encoding.Encoding {
 		panic(err)
 	}
 	return e
+}
+
+// part scans one multipart part. A part with a Content-Transfer-Encoding is
+// decoded, scanned and encoded again only when it changed.
+func (h *bodyHandler) part(header http.Header, pb []byte, depth int) ([]byte, int, error) {
+	cte := strings.ToLower(strings.TrimSpace(header.Get("Content-Transfer-Encoding")))
+	if cte != "base64" && cte != "quoted-printable" {
+		return h.inspectEntity(header, pb, depth)
+	}
+	var raw []byte
+	var err error
+	if cte == "base64" {
+		raw, err = base64.StdEncoding.DecodeString(strings.Join(strings.Fields(string(pb)), ""))
+	} else {
+		raw, err = io.ReadAll(quotedprintable.NewReader(bytes.NewReader(pb)))
+	}
+	if err != nil {
+		return pb, 0, errors.New("part with Content-Transfer-Encoding " + cte + " does not decode: not inspected")
+	}
+	inner := http.Header{"Content-Type": header.Values("Content-Type")}
+	out, n, err := h.inspectEntity(inner, raw, depth)
+	if n == 0 {
+		return pb, 0, err
+	}
+	var enc bytes.Buffer
+	if cte == "base64" {
+		s := base64.StdEncoding.EncodeToString(out)
+		for len(s) > 76 {
+			enc.WriteString(s[:76] + "\r\n")
+			s = s[76:]
+		}
+		enc.WriteString(s)
+	} else {
+		w := quotedprintable.NewWriter(&enc)
+		_, _ = w.Write(out)
+		_ = w.Close()
+	}
+	return enc.Bytes(), n, err
 }
 
 // multipart scans every part and rebuilds the body only when a part changes.
@@ -312,14 +362,7 @@ func (h *bodyHandler) multipart(body []byte, boundary string, depth int) ([]byte
 		if err != nil {
 			return body, 0, err
 		}
-		var nb []byte
-		var n int
-		switch cte := strings.ToLower(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding"))); cte {
-		case "base64", "quoted-printable":
-			nb, err = pb, errors.New("part with Content-Transfer-Encoding "+cte+": not inspected")
-		default:
-			nb, n, err = h.inspectEntity(http.Header(part.Header), pb, depth+1)
-		}
+		nb, n, err := h.part(http.Header(part.Header), pb, depth+1)
 		if errors.Is(err, errBinary) {
 			err = nil
 		}
