@@ -349,7 +349,9 @@ func walk(root string, opts Options, scanGit bool, fn func(textFile) error, fail
 			switch head, err := readHead(path); {
 			case err != nil:
 				failed(err)
-			case !isBinary(head):
+			case isBinary(head):
+				opts.skipped(ClassBinary, shown)
+			default:
 				link(shown) // a warning, as for a symlink
 			}
 			return nil

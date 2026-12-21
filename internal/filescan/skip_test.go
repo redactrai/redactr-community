@@ -146,3 +146,16 @@ func TestScan_gitConfigEmailIsNotAFinding(t *testing.T) {
 		t.Errorf("findings=%v", got)
 	}
 }
+
+func TestScan_oversizeBinaryReported(t *testing.T) {
+	dir := t.TempDir()
+	big := make([]byte, 6<<20)
+	copy(big, []byte("ELF\x00\x01\x02"))
+	put(t, filepath.Join(dir, "dump.bin"), big)
+	put(t, filepath.Join(dir, "small.bin"), append([]byte("ab\x00"), make([]byte, 97)...))
+	sk := skips{}
+	_, _ = filescan.ScanWith(dir, scanner.New(), func(string) {}, filescan.Options{Skipped: sk.add})
+	if len(sk[filescan.ClassBinary]) != 2 {
+		t.Fatalf("binary skips = %v, want dump.bin and small.bin", sk[filescan.ClassBinary])
+	}
+}
