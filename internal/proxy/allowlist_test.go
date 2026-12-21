@@ -63,3 +63,29 @@ func TestAllowlistLoopbackForms(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultAllowHostsProviders(t *testing.T) {
+	a := NewAllowlist(DefaultAllowHosts)
+	for _, h := range []string{
+		"api.mistral.ai:443", "api.groq.com", "openrouter.ai", "api.x.ai", "api.deepseek.com",
+		"api.cohere.com", "api.together.xyz", "api.perplexity.ai", "claude.ai",
+		"myres.openai.azure.com", "bedrock-runtime.us-east-1.amazonaws.com",
+		"us-central1-aiplatform.googleapis.com:443",
+	} {
+		if !a.Match(h) {
+			t.Errorf("Match(%q)=false, want true", h)
+		}
+	}
+	for _, h := range []string{
+		"evil-api.mistral.ai.example.com", "xapi.groq.com", "openrouter.ai.evil.com",
+		"notclaude.ai", "openai.azure.com.evil.com",
+		"bedrock-runtime.us-east-1.amazonaws.com.evil.com", "bedrock-runtime.amazonaws.com",
+		"bedrock-runtime.a.b.amazonaws.com", "evil.amazonaws.com",
+		"us-central1-aiplatform.googleapis.com.evil.com", "aiplatform.googleapis.com",
+		"-aiplatform.googleapis.com",
+	} {
+		if a.Match(h) {
+			t.Errorf("Match(%q)=true, want false", h)
+		}
+	}
+}

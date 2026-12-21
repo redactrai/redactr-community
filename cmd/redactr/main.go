@@ -76,7 +76,7 @@ func main() {
 	case "scan":
 		runScan(os.Args[2:])
 	default:
-		fmt.Println("usage: redactr [start | run <command> | shell | ca | allow <host> | enable | disable | status | doctor | telemetry on|off|status | scan [--redact --yes] <path>]")
+		fmt.Println("usage: redactr [start | run <command> | shell | ca | allow <host> | enable | disable | status | doctor | telemetry on|off|status | scan [--redact --yes] [--include-vendor] <path>]")
 	}
 }
 
@@ -494,6 +494,39 @@ func upstreamKeyExchange(addr string) string {
 	return conn.ConnectionState().CurveID.String()
 }
 
+// skipReport counts the paths that a scan did not read, by class.
+type skipReport struct {
+	order    []string
+	count    map[string]int
+	examples map[string][]string
+}
+
+func newSkipReport() *skipReport {
+	return &skipReport{count: map[string]int{}, examples: map[string][]string{}}
+}
+
+func (r *skipReport) add(class, path string) {
+	if r.count[class] == 0 {
+		r.order = append(r.order, class)
+	}
+	r.count[class]++
+	if len(r.examples[class]) < 3 {
+		r.examples[class] = append(r.examples[class], path)
+	}
+}
+
+// warn prints one line for each class of skipped paths: nothing is skipped in silence.
+func (r *skipReport) warn(w io.Writer) {
+	for _, class := range r.order {
+		hint := ""
+		if class == filescan.ClassVendor {
+			hint = " Use --include-vendor to scan it."
+		}
+		fmt.Fprintf(w, "warning: %d skipped, not scanned: %s (for example: %s).%s\n",
+			r.count[class], class, strings.Join(r.examples[class], ", "), hint)
+	}
+}
+
 func warnLink(path string) {
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink == 0 {
 		fmt.Fprintf(os.Stderr, "warning: %s: larger than 5 MB: not inspected\n", path)
@@ -521,7 +554,7 @@ func probeResult(resp *http.Response) string {
 // --yes it rewrites matching files in place. Without --redact it reports findings
 // and exits non-zero (CI/pre-commit friendly).
 func runScan(args []string) {
-	redactMode, yes := false, false
+	redactMode, yes, includeVendor := false, false, false
 	var paths []string
 	for _, a := range args {
 		switch a {
@@ -529,6 +562,8 @@ func runScan(args []string) {
 			redactMode = true
 		case "--yes", "-y":
 			yes = true
+		case "--include-vendor":
+			includeVendor = true
 		default:
 			paths = append(paths, a)
 		}
@@ -537,6 +572,8 @@ func runScan(args []string) {
 		paths = []string{"."}
 	}
 	sc := scanner.New()
+	skips := newSkipReport()
+	opts := filescan.Options{IncludeVendor: includeVendor, Skipped: skips.add}
 	if redactMode {
 		if !yes {
 			fmt.Fprintln(os.Stderr, "refusing to modify files without --yes (this rewrites files in place). Re-run: redactr scan --redact --yes <path>")
@@ -544,14 +581,14 @@ func runScan(args []string) {
 		}
 		total, failed, links := 0, false, 0
 		for _, p := range paths {
-			n, err := filescan.RedactTree(p, sc, func(path string, n int) {
+			n, err := filescan.RedactTreeWith(p, sc, func(path string, n int) {
 				fmt.Printf("redacted %d in %s\n", n, path)
 			}, func(path string, n int) {
 				fmt.Fprintf(os.Stderr, "NOT redacted: lock file %s holds %d finding(s). Check it with: redactr scan %s\n", path, n, path)
 			}, func(path string) {
 				warnLink(path)
 				links++
-			})
+			}, opts)
 			total += n
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "redact error:", err)
@@ -563,6 +600,7 @@ func runScan(args []string) {
 			done += fmt.Sprintf(", %d item(s) not inspected", links)
 		}
 		fmt.Println(done)
+		skips.warn(os.Stderr)
 		if failed {
 			fmt.Fprintln(os.Stderr, "Some files were NOT redacted. See the errors above.")
 			os.Exit(1)
@@ -573,10 +611,10 @@ func runScan(args []string) {
 	var all []filescan.Finding
 	failed, links := false, 0
 	for _, p := range paths {
-		found, err := filescan.Scan(p, sc, func(path string) {
+		found, err := filescan.ScanWith(p, sc, func(path string) {
 			warnLink(path)
 			links++
-		})
+		}, opts)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "scan error:", err)
 			failed = true
@@ -589,6 +627,7 @@ func runScan(args []string) {
 	if len(all) > 0 {
 		fmt.Fprintf(os.Stderr, "\n%d secret(s) found.\n", len(all))
 	}
+	skips.warn(os.Stderr)
 	if failed {
 		fmt.Fprintln(os.Stderr, "Some files were NOT scanned. See the errors above.")
 	}

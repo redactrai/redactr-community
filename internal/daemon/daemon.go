@@ -70,10 +70,11 @@ func Start(port int) error {
 	if portAnswers(port) {
 		return fmt.Errorf("port %d is in use by another program or another redactr proxy", port)
 	}
-	if err := os.MkdirAll(config.Dir(), 0o755); err != nil {
+	config.Tighten()
+	if err := config.EnsureDir(); err != nil {
 		return err
 	}
-	logf, err := os.OpenFile(config.Dir()+"/proxy.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	logf, err := os.OpenFile(config.Dir()+"/proxy.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -87,7 +88,7 @@ func Start(port int) error {
 	for i := 0; i < 30; i++ {
 		if isRedactr(port) {
 			b, _ := json.Marshal(Info{PID: cmd.Process.Pid, Port: port})
-			return os.WriteFile(config.DaemonPath(), b, 0o644)
+			return os.WriteFile(config.DaemonPath(), b, 0o600)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

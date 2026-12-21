@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/redactrai/redactr-community/internal/scanner"
 )
@@ -22,20 +23,116 @@ type Finding struct {
 
 const maxFileSize = 5 << 20 // 5 MB
 
-// skipDir reports directories we never descend into.
-func skipDir(name string) bool {
+// Classes of paths that a walk does not read. A caller gets them through
+// Options.Skipped, so that nothing is skipped in silence.
+const (
+	ClassGit         = ".git (only config files and hooks are scanned)"
+	ClassVendor      = "vendor folder"
+	ClassDeps        = "node_modules or redactr folder"
+	ClassBinary      = "binary file (NUL byte in the first 8000 bytes)"
+	classNone        = ""
+	gitDir           = ".git"
+	maxHeadForBinary = 8000
+)
+
+// Options changes a walk. The zero value is the default.
+type Options struct {
+	// IncludeVendor reads vendor folders, which are skipped by default.
+	IncludeVendor bool
+	// Skipped is called with the class and the path of each thing the walk
+	// does not read. It may be nil.
+	Skipped func(class, path string)
+}
+
+func (o Options) skipped(class, path string) {
+	if o.Skipped != nil {
+		o.Skipped(class, path)
+	}
+}
+
+// skipClass returns the class of a directory that the walk does not enter, or "".
+func skipClass(name string, o Options) string {
 	switch name {
-	case ".git", "node_modules", "vendor", ".redactr", ".redactr-community":
+	case ".git":
+		return ClassGit
+	case "vendor":
+		if o.IncludeVendor {
+			return classNone
+		}
+		return ClassVendor
+	case "node_modules", ".redactr", ".redactr-community":
+		return ClassDeps
+	}
+	return classNone
+}
+
+// skipDir reports directories we never descend into, with the default options.
+func skipDir(name string) bool { return skipClass(name, Options{}) != classNone }
+
+// utf16BOM returns the byte order of a UTF-16 file: 1 little endian, 2 big
+// endian, 0 when b has no UTF-16 byte order mark.
+func utf16BOM(b []byte) int {
+	switch {
+	case len(b) >= 2 && b[0] == 0xFF && b[1] == 0xFE:
+		return 1
+	case len(b) >= 2 && b[0] == 0xFE && b[1] == 0xFF:
+		return 2
+	}
+	return 0
+}
+
+// decodeUTF16 converts a UTF-16 file with a byte order mark to UTF-8.
+func decodeUTF16(b []byte, order int) []byte {
+	b = b[2:]
+	units := make([]uint16, 0, len(b)/2)
+	for i := 0; i+1 < len(b); i += 2 {
+		if order == 1 {
+			units = append(units, uint16(b[i])|uint16(b[i+1])<<8)
+		} else {
+			units = append(units, uint16(b[i])<<8|uint16(b[i+1]))
+		}
+	}
+	return []byte(string(utf16.Decode(units)))
+}
+
+// encodeUTF16 is the reverse of decodeUTF16: it writes the mark again.
+func encodeUTF16(s string, order int) []byte {
+	units := utf16.Encode([]rune(s))
+	out := make([]byte, 0, 2+2*len(units))
+	if order == 1 {
+		out = append(out, 0xFF, 0xFE)
+	} else {
+		out = append(out, 0xFE, 0xFF)
+	}
+	for _, u := range units {
+		if order == 1 {
+			out = append(out, byte(u), byte(u>>8))
+		} else {
+			out = append(out, byte(u>>8), byte(u))
+		}
+	}
+	return out
+}
+
+// isBinary reports whether the head of a file is binary. UTF-16 text has NUL
+// bytes by design and is text.
+func isBinary(head []byte) bool { return utf16BOM(head) == 0 && looksBinary(head) }
+
+// gitFileScanned reports whether a file inside a .git folder is read: the
+// config files (they can hold a token in a remote URL) and the hooks.
+func gitFileScanned(path string) bool {
+	base := filepath.Base(path)
+	if base == "config" || base == "config.worktree" {
 		return true
 	}
-	return false
+	return filepath.Base(filepath.Dir(path)) == "hooks" && !strings.HasSuffix(base, ".sample")
 }
 
 // looksBinary reports whether b appears to be binary (contains a NUL in the head).
 func looksBinary(b []byte) bool {
 	n := len(b)
-	if n > 8000 {
-		n = 8000
+	if n > maxHeadForBinary {
+		n = maxHeadForBinary
 	}
 	for _, c := range b[:n] {
 		if c == 0 {
@@ -71,10 +168,12 @@ func isLockFile(path string) bool {
 
 // textFile is one file that walk found.
 type textFile struct {
-	path string // under the name the user gave, for reports
-	real string // the file that was read, and so the one to write
-	data []byte
-	mode fs.FileMode
+	path  string // under the name the user gave, for reports
+	real  string // the file that was read, and so the one to write
+	data  []byte
+	mode  fs.FileMode
+	inGit bool // the file is in a .git folder
+	utf16 int  // byte order of the file when data was decoded from UTF-16, else 0
 }
 
 // linkCovered reports whether the link at path hides no text from a walk of
@@ -104,7 +203,7 @@ func linkCovered(root, path string) bool {
 		if !info.Mode().IsRegular() {
 			return true
 		}
-		if head, err := readHead(target); err == nil && looksBinary(head) {
+		if head, err := readHead(target); err == nil && isBinary(head) {
 			return true
 		}
 	}
@@ -123,7 +222,7 @@ func linkCovered(root, path string) bool {
 // The root itself may be a link: the user named it. An error from fn stops the
 // walk; failed is called for each file or folder that cannot be read. link is called with the name of each symlink
 // that leads to text the walk does not read, and of each text file that is too big.
-func walk(root string, fn func(textFile) error, failed func(error), link func(string)) error {
+func walk(root string, opts Options, scanGit bool, fn func(textFile) error, failed func(error), link func(string)) error {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		real = root // WalkDir deals with a root it cannot read
@@ -134,15 +233,36 @@ func walk(root string, fn func(textFile) error, failed func(error), link func(st
 	if cleaned, err := filepath.EvalSymlinks(filepath.Clean(root)); err != nil || cleaned != real {
 		name = real
 	}
+	gitRoot := "" // the .git folder that the walk is in, if any
+	if filepath.Base(real) == gitDir {
+		// The user named a .git folder as the root: the same rules apply.
+		if !scanGit {
+			opts.skipped(ClassGit, name)
+			return nil
+		}
+		opts.skipped(ClassGit, name)
+		gitRoot = real
+	}
 	return filepath.WalkDir(real, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			failed(err)
 			return nil
 		}
 		if d.IsDir() {
-			if path != real && skipDir(d.Name()) {
-				return fs.SkipDir
+			if path != real {
+				if class := skipClass(d.Name(), opts); class != classNone {
+					opts.skipped(class, path)
+					if d.Name() == gitDir && scanGit && gitRoot == "" {
+						gitRoot = path // read its config files and hooks, not its objects
+						return nil
+					}
+					return fs.SkipDir
+				}
 			}
+			return nil
+		}
+		inGit := gitRoot != "" && strings.HasPrefix(path, gitRoot+string(filepath.Separator))
+		if inGit && !gitFileScanned(path) {
 			return nil
 		}
 		shown := path
@@ -168,7 +288,7 @@ func walk(root string, fn func(textFile) error, failed func(error), link func(st
 			switch head, err := readHead(path); {
 			case err != nil:
 				failed(err)
-			case !looksBinary(head):
+			case !isBinary(head):
 				link(shown) // a warning, as for a symlink
 			}
 			return nil
@@ -178,10 +298,14 @@ func walk(root string, fn func(textFile) error, failed func(error), link func(st
 			failed(err)
 			return nil
 		}
-		if looksBinary(b) {
+		order := utf16BOM(b)
+		if order != 0 {
+			b = decodeUTF16(b, order)
+		} else if looksBinary(b) {
+			opts.skipped(ClassBinary, shown)
 			return nil
 		}
-		return fn(textFile{path: shown, real: path, data: b, mode: info.Mode()})
+		return fn(textFile{path: shown, real: path, data: b, mode: info.Mode(), utf16: order, inGit: inGit})
 	})
 }
 
@@ -192,7 +316,7 @@ func readHead(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, 8000))
+	return io.ReadAll(io.LimitReader(f, maxHeadForBinary))
 }
 
 // Scan walks root (file or dir) and returns all findings. sc is the shared
@@ -201,14 +325,23 @@ func readHead(path string) ([]byte, error) {
 // Symlinks are not followed; link is called for each one whose text is not read,
 // which is no error.
 func Scan(root string, sc *scanner.RegexScanner, link func(path string)) ([]Finding, error) {
+	return ScanWith(root, sc, link, Options{})
+}
+
+// ScanWith is Scan with options. It also reads the config files and the hooks
+// inside .git folders.
+func ScanWith(root string, sc *scanner.RegexScanner, link func(path string), opts Options) ([]Finding, error) {
 	var out []Finding
 	var failures []error
 	failed := func(err error) { failures = append(failures, err) }
-	err := walk(root, func(file textFile) error {
+	err := walk(root, opts, true, func(file textFile) error {
 		text := string(file.data)
 		breaks := lineBreaks(text)
 		// Merged spans: one secret is one finding, as --redact counts it.
 		for _, sp := range sc.Spans(text) {
+			if file.inGit && sp.Label == "EMAIL" {
+				continue // git stores the user's own address in config: no finding
+			}
 			out = append(out, Finding{Path: file.path, Line: sort.SearchInts(breaks, sp.Start) + 1, Label: sp.Label})
 		}
 		return nil
@@ -222,17 +355,22 @@ func Scan(root string, sc *scanner.RegexScanner, link func(path string)) ([]Find
 // cannot be read or written does not stop the walk: the error names each one.
 // Symlinks are never written through; link is called as in Scan.
 func RedactTree(root string, sc *scanner.RegexScanner, report, skipped func(path string, n int), link func(path string)) (int, error) {
+	return RedactTreeWith(root, sc, report, skipped, link, Options{})
+}
+
+// RedactTreeWith is RedactTree with options. It never rewrites a file in .git.
+func RedactTreeWith(root string, sc *scanner.RegexScanner, report, skipped func(path string, n int), link func(path string), opts Options) (int, error) {
 	total := 0
 	var failures []error
 	failed := func(err error) { failures = append(failures, err) }
-	err := walk(root, func(f textFile) error {
+	err := walk(root, opts, false, func(f textFile) error {
 		if isLockFile(f.real) {
 			if n := countSecrets(sc, string(f.data)); n > 0 {
 				skipped(f.path, n)
 			}
 			return nil
 		}
-		n, err := redactBytes(f.real, f.data, f.mode, sc)
+		n, err := redactBytes(f.real, f.data, f.mode, f.utf16, sc)
 		if err != nil {
 			failed(err)
 		} else if n > 0 {
@@ -267,17 +405,28 @@ func RedactFile(path string, sc *scanner.RegexScanner) (int, error) {
 		return 0, err
 	}
 	b, err := os.ReadFile(path)
-	if err != nil || looksBinary(b) {
+	if err != nil {
 		return 0, err
 	}
-	return redactBytes(path, b, info.Mode(), sc)
+	order := utf16BOM(b)
+	if order != 0 {
+		b = decodeUTF16(b, order)
+	} else if looksBinary(b) {
+		return 0, nil
+	}
+	return redactBytes(path, b, info.Mode(), order, sc)
 }
 
 // redactBytes writes the redacted form of b to path, if it holds a secret.
-func redactBytes(path string, b []byte, mode fs.FileMode, sc *scanner.RegexScanner) (int, error) {
+// order is the UTF-16 byte order b was decoded from, or 0: the file keeps its encoding.
+func redactBytes(path string, b []byte, mode fs.FileMode, order int, sc *scanner.RegexScanner) (int, error) {
 	red, n, err := sc.Redact(string(b))
 	if err != nil || n == 0 {
 		return 0, err
 	}
-	return n, os.WriteFile(path, []byte(red), mode)
+	out := []byte(red)
+	if order != 0 {
+		out = encodeUTF16(red, order)
+	}
+	return n, os.WriteFile(path, out, mode)
 }
