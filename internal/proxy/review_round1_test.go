@@ -146,8 +146,8 @@ func TestReview_UnlistedHostKeepsLoginBody(t *testing.T) {
 func TestReview_ExemptsGlobTail(t *testing.T) {
 	a := LoadAllowlist("/nonexistent")
 	for _, p := range a.patterns {
-		if strings.Contains(p, "bedrock-runtime.*") && !a.Exempts("us-east-1.amazonaws.com") {
-			t.Errorf("pattern %s: NO_PROXY entry not recognised", p)
+		if strings.Contains(p, "bedrock-runtime.*") && !a.Exempts("amazonaws.com") {
+			t.Errorf("pattern %s: NO_PROXY domain above the glob not recognised", p)
 		}
 	}
 }

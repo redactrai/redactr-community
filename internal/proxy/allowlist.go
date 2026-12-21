@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"net"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -30,7 +31,10 @@ var DefaultAllowHosts = []string{
 	"claude.ai",
 	"*.openai.azure.com",
 	"bedrock-runtime.*.amazonaws.com",
+	"bedrock-runtime-fips.*.amazonaws.com",
+	"bedrock-agent-runtime.*.amazonaws.com",
 	"*-aiplatform.googleapis.com",
+	"aiplatform.googleapis.com",
 }
 
 type Allowlist struct{ patterns []string }
@@ -61,22 +65,26 @@ func hostOnly(hostport string) string {
 func (a *Allowlist) Match(hostport string) bool {
 	host := hostOnly(hostport)
 	for _, p := range a.patterns {
-		if p == "*" {
-			continue // a lone wildcard matches nothing
-		}
-		if i := strings.Index(p, "*"); i > 0 || (i == 0 && !strings.HasPrefix(p, "*.")) {
-			if globHost(p, host) {
-				return true
-			}
-		} else if strings.HasPrefix(p, "*.") {
-			if host == p[2:] || strings.HasSuffix(host, p[1:]) {
-				return true
-			}
-		} else if host == p {
+		if matchOne(p, host) {
 			return true
 		}
 	}
 	return false
+}
+
+// matchOne matches one host against one pattern: a host, "*.suffix" or a glob.
+func matchOne(p, host string) bool {
+	switch {
+	case p == "*":
+		return false // a lone wildcard matches nothing
+	case strings.Count(p, "*") > 1:
+		return globHost(p, host)
+	case strings.HasPrefix(p, "*."):
+		return host == p[2:] || strings.HasSuffix(host, p[1:])
+	case strings.Contains(p, "*"):
+		return globHost(p, host)
+	}
+	return host == p
 }
 
 // globHost matches a pattern with a wildcard that is not the "*." prefix, for
@@ -105,20 +113,38 @@ func globHost(pattern, host string) bool {
 
 // Exempts reports whether a NO_PROXY entry would send traffic for an
 // allow-listed host around the proxy: "*", such a host, or a domain above one.
+// A glob pattern such as bedrock-runtime.*.amazonaws.com is exempt only when the
+// entry is a domain above all of it (amazonaws.com) or one of its hosts: a
+// concrete host such as s3.amazonaws.com is not.
 func (a *Allowlist) Exempts(entry string) bool {
 	e := strings.TrimPrefix(strings.TrimPrefix(hostOnly(strings.TrimSpace(entry)), "*"), ".")
-	if strings.TrimSpace(entry) == "*" || a.Match(e) {
+	if strings.TrimSpace(entry) == "*" {
 		return true
 	}
 	for _, p := range a.patterns {
-		if strings.HasSuffix("."+strings.TrimPrefix(p, "*."), "."+e) {
+		if p == "*" {
+			continue
+		}
+		if matchOne(p, e) {
 			return true
 		}
-		// An entry such as us-east-1.amazonaws.com names the tail of a glob host
-		// such as bedrock-runtime.*.amazonaws.com.
-		pl, el := strings.Split(p, "."), strings.Split(e, ".")
-		if strings.Contains(p, "*") && !strings.HasPrefix(p, "*.") && len(el) < len(pl) &&
-			globHost(strings.Join(pl[len(pl)-len(el):], "."), e) {
+		base := p
+		if strings.HasPrefix(p, "*.") && strings.Count(p, "*") == 1 {
+			base = p[2:]
+		}
+		if !strings.Contains(base, "*") {
+			if strings.HasSuffix("."+base, "."+e) {
+				return true
+			}
+			continue
+		}
+		// A glob: the entry must cover the fixed tail of the pattern.
+		pl, el := strings.Split(base, "."), strings.Split(e, ".")
+		if len(el) > len(pl) {
+			continue
+		}
+		tail := pl[len(pl)-len(el):]
+		if !strings.Contains(strings.Join(tail, "."), "*") && slices.Equal(tail, el) {
 			return true
 		}
 	}

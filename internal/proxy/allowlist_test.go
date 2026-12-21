@@ -70,7 +70,8 @@ func TestDefaultAllowHostsProviders(t *testing.T) {
 		"api.mistral.ai:443", "api.groq.com", "openrouter.ai", "api.x.ai", "api.deepseek.com",
 		"api.cohere.com", "api.together.xyz", "api.perplexity.ai", "claude.ai",
 		"myres.openai.azure.com", "bedrock-runtime.us-east-1.amazonaws.com",
-		"us-central1-aiplatform.googleapis.com:443",
+		"us-central1-aiplatform.googleapis.com:443", "aiplatform.googleapis.com",
+		"bedrock-runtime-fips.us-gov-west-1.amazonaws.com", "bedrock-agent-runtime.us-east-1.amazonaws.com",
 	} {
 		if !a.Match(h) {
 			t.Errorf("Match(%q)=false, want true", h)
@@ -81,11 +82,35 @@ func TestDefaultAllowHostsProviders(t *testing.T) {
 		"notclaude.ai", "openai.azure.com.evil.com",
 		"bedrock-runtime.us-east-1.amazonaws.com.evil.com", "bedrock-runtime.amazonaws.com",
 		"bedrock-runtime.a.b.amazonaws.com", "evil.amazonaws.com",
-		"us-central1-aiplatform.googleapis.com.evil.com", "aiplatform.googleapis.com",
+		"us-central1-aiplatform.googleapis.com.evil.com", "aiplatform.googleapis.com.evil.com",
 		"-aiplatform.googleapis.com",
 	} {
 		if a.Match(h) {
 			t.Errorf("Match(%q)=true, want false", h)
+		}
+	}
+}
+
+// A pattern with several wildcards goes through the glob matcher.
+func TestAllowlistMultiWildcard(t *testing.T) {
+	a := NewAllowlist([]string{"*.foo.*.com"})
+	if !a.Match("a.foo.b.com") || a.Match("foo.b.com") || a.Match("a.foo.b.org") || a.Match("x.a.foo.b.com") {
+		t.Error("multi-wildcard pattern matches wrongly")
+	}
+}
+
+// A concrete host does not exempt a wildcard pattern it does not contain; a
+// domain above the whole pattern does.
+func TestAllowlistExemptsGlob(t *testing.T) {
+	a := NewAllowlist(DefaultAllowHosts)
+	for _, e := range []string{"s3.amazonaws.com", "ec2.amazonaws.com", "*.s3.amazonaws.com", "localhost", "example.com"} {
+		if a.Exempts(e) {
+			t.Errorf("Exempts(%q)=true, want false", e)
+		}
+	}
+	for _, e := range []string{"amazonaws.com", ".amazonaws.com", "*.amazonaws.com", "com", "bedrock-runtime.us-east-1.amazonaws.com", "api.openai.com", "openai.com"} {
+		if !a.Exempts(e) {
+			t.Errorf("Exempts(%q)=false, want true", e)
 		}
 	}
 }
