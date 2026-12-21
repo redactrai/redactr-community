@@ -353,7 +353,17 @@ func upstreamTLSConfig() *tls.Config {
 			fmt.Fprintf(os.Stderr, "redactr: warning: no CA certificate read from %s file %s\n", name, file)
 		}
 	}
-	return &tls.Config{RootCAs: roots}
+	return &tls.Config{
+		RootCAs: roots,
+		// Offer the post-quantum hybrid first and keep the classical group as
+		// a fallback for servers that do not support it.
+		CurvePreferences: UpstreamCurves(),
+	}
+}
+
+// UpstreamCurves returns the key exchange groups offered to upstream servers.
+func UpstreamCurves() []tls.CurveID {
+	return []tls.CurveID{tls.X25519MLKEM768, tls.X25519}
 }
 
 // isOwnCA reports whether file is redactr's own CA certificate file.

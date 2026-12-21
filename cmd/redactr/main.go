@@ -478,6 +478,20 @@ func runDoctor() {
 		fmt.Printf("  %-30s %s\n", host, probeResult(resp))
 		_ = resp.Body.Close()
 	}
+	fmt.Printf("\nupstream key exchange: %s\n", upstreamKeyExchange("api.anthropic.com:443"))
+}
+
+// upstreamKeyExchange dials addr directly with the proxy's curve list and
+// names the negotiated key exchange group. This is a separate connection, not
+// the proxy's own, but it uses the same offer.
+func upstreamKeyExchange(addr string) string {
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	conn, err := tls.DialWithDialer(d, "tcp", addr, &tls.Config{CurvePreferences: proxy.UpstreamCurves()})
+	if err != nil {
+		return "could not verify (offline?): " + err.Error()
+	}
+	defer conn.Close()
+	return conn.ConnectionState().CurveID.String()
 }
 
 func warnLink(path string) {
