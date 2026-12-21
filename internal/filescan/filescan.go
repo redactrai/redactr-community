@@ -174,8 +174,9 @@ type textFile struct {
 	real  string // the file that was read, and so the one to write
 	data  []byte
 	mode  fs.FileMode
-	inGit bool // the file is in a .git folder
-	utf16 int  // byte order of the file when data was decoded from UTF-16, else 0
+	inGit bool   // the file is in a .git folder
+	utf16 int    // byte order of the file when data was decoded from UTF-16, else 0
+	raw   []byte // the bytes read, kept only for a UTF-16 file
 }
 
 // linkCovered reports whether the link at path hides no text from a walk of
@@ -301,13 +302,14 @@ func walk(root string, opts Options, scanGit bool, fn func(textFile) error, fail
 			return nil
 		}
 		order := utf16BOM(b)
+		var raw []byte
 		if order != 0 {
-			b = decodeUTF16(b, order)
+			raw, b = b, decodeUTF16(b, order)
 		} else if looksBinary(b) {
 			opts.skipped(ClassBinary, shown)
 			return nil
 		}
-		return fn(textFile{path: shown, real: path, data: b, mode: info.Mode(), utf16: order, inGit: inGit})
+		return fn(textFile{path: shown, real: path, data: b, mode: info.Mode(), utf16: order, raw: raw, inGit: inGit})
 	})
 }
 
@@ -372,7 +374,7 @@ func RedactTreeWith(root string, sc *scanner.RegexScanner, report, skipped func(
 			}
 			return nil
 		}
-		n, err := redactBytes(f.real, f.data, f.mode, f.utf16, sc)
+		n, err := redactBytes(f.real, f.data, f.raw, f.mode, f.utf16, sc)
 		if err != nil {
 			failed(err)
 		} else if n > 0 {
@@ -411,17 +413,18 @@ func RedactFile(path string, sc *scanner.RegexScanner) (int, error) {
 		return 0, err
 	}
 	order := utf16BOM(b)
+	var raw []byte
 	if order != 0 {
-		b = decodeUTF16(b, order)
+		raw, b = b, decodeUTF16(b, order)
 	} else if looksBinary(b) {
 		return 0, nil
 	}
-	return redactBytes(path, b, info.Mode(), order, sc)
+	return redactBytes(path, b, raw, info.Mode(), order, sc)
 }
 
 // redactBytes writes the redacted form of b to path, if it holds a secret.
 // order is the UTF-16 byte order b was decoded from, or 0: the file keeps its encoding.
-func redactBytes(path string, b []byte, mode fs.FileMode, order int, sc *scanner.RegexScanner) (int, error) {
+func redactBytes(path string, b, raw []byte, mode fs.FileMode, order int, sc *scanner.RegexScanner) (int, error) {
 	red, n, err := sc.Redact(string(b))
 	if err != nil || n == 0 {
 		return 0, err
@@ -430,7 +433,7 @@ func redactBytes(path string, b []byte, mode fs.FileMode, order int, sc *scanner
 	if order != 0 {
 		// Write back only a file that decodes without loss: an odd trailing byte
 		// or a lone surrogate would change bytes other than the secret.
-		if orig, err := os.ReadFile(path); err != nil || !bytes.Equal(encodeUTF16(string(b), order), orig) {
+		if !bytes.Equal(encodeUTF16(string(b), order), raw) {
 			return 0, fmt.Errorf("%s: UTF-16 file does not round-trip: not redacted", path)
 		}
 		out = encodeUTF16(red, order)

@@ -739,7 +739,7 @@ var idMembers = map[string]bool{
 
 // idShaped reports a token of id characters with a letter in it.
 func idShaped(s string) bool {
-	if len(s) < 8 || len(s) > 512 {
+	if len(s) < 4 || len(s) > 512 {
 		return false
 	}
 	letter := false
@@ -747,7 +747,7 @@ func idShaped(s string) bool {
 		switch {
 		case c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z':
 			letter = true
-		case c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' || c == ':':
+		case c >= '0' && c <= '9' || strings.ContainsRune("_-.:|/=+~", c):
 		default:
 			return false
 		}
@@ -758,7 +758,7 @@ func idShaped(s string) bool {
 // idWalk scans the strings below n except those that are id-shaped.
 func (r *redactor) idWalk(n *node, key string) {
 	if n.str != nil {
-		if idShaped(*n.str) {
+		if (idMembers[key] && key != "metadata" || strings.HasSuffix(key, "_id") || strings.HasSuffix(key, "_ids")) && idShaped(*n.str) {
 			r.credentials(n) // an id passes, a credential in its place does not
 		} else {
 			r.str(n, key)

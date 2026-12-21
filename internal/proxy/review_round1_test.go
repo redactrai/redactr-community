@@ -100,11 +100,19 @@ func TestReview_SignedURLAndJWTHeadersUntouched(t *testing.T) {
 	}
 }
 
-func TestReview_InvalidLegacyBytesNotInspected(t *testing.T) {
+func TestReview_InvalidLegacyBytesStillRedacted(t *testing.T) {
 	h := newBodyHandler(scanner.New())
 	hdr := http.Header{"Content-Type": {"text/plain; charset=shift_jis"}}
-	if _, _, err := h.inspect(hdr, []byte("AKIAIOSFODNN7EXAMPLE \xff")); err == nil {
-		t.Error("invalid bytes must be reported, not rewritten")
+	out, n, err := h.inspect(hdr, []byte("AKIAIOSFODNN7EXAMPLE \xff"))
+	if n == 0 || err == nil || strings.Contains(string(out), "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("n=%d err=%v out=%q", n, err, out)
+	}
+}
+
+func TestReview_MetadataKeywordKeyStillScanned(t *testing.T) {
+	out := redactBody(t, `{"metadata":{"password":"correcthorse1"}}`)
+	if strings.Contains(out, "correcthorse1") {
+		t.Errorf("out: %s", out)
 	}
 }
 

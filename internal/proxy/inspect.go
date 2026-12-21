@@ -128,12 +128,14 @@ func (h *bodyHandler) inspectPlain(plain []byte, mt, charset, boundary string, d
 	// A file under octet-stream or SVG may be text (.env, .toml): look at the bytes.
 	ambiguous := mt == "application/octet-stream" || mt == "image/svg+xml"
 	if isBinaryType(mt) {
-		sniffed, _, err := toUTF8(plain, charset)
-		if !ambiguous || err != nil || !looksText(sniffed) {
+		if !ambiguous {
+			return plain, 0, errBinary
+		}
+		if sniffed, _, _, err := toUTF8(plain, charset); err != nil || !looksText(sniffed) {
 			return plain, 0, errBinary
 		}
 	}
-	text, conv, err := toUTF8(plain, charset)
+	text, conv, lossy, err := toUTF8(plain, charset)
 	if err != nil {
 		return plain, 0, err
 	}
@@ -159,6 +161,11 @@ func (h *bodyHandler) inspectPlain(plain []byte, mt, charset, boundary string, d
 		} else {
 			out, n = h.text(text)
 		}
+	}
+	if lossy && incomplete == nil {
+		// Invalid bytes became U+FFFD: a redaction still goes out, the stray
+		// bytes in the body change, and the body counts as not fully inspected.
+		incomplete = errors.New("invalid bytes for charset " + charset)
 	}
 	if n == 0 {
 		return plain, 0, incomplete
@@ -199,9 +206,7 @@ func (h *bodyHandler) form(text string) (string, int) {
 			continue
 		}
 		key, e1 := url.QueryUnescape(k)
-		if lk := strings.ToLower(key); e1 == nil && (oauthMembers[lk] || lk == "code" || lk == "assertion") {
-			continue
-		}
+
 		val, e2 := url.QueryUnescape(v)
 		if e1 != nil || e2 != nil { // not valid escaping: scan the raw text
 			if spans := h.find.Spans(v); len(spans) > 0 {
@@ -210,7 +215,11 @@ func (h *bodyHandler) form(text string) (string, int) {
 			}
 			continue
 		}
-		if spans := h.find.SpansKeyed(key, val); len(spans) > 0 {
+		spans := h.find.SpansKeyed(key, val)
+		if lk := strings.ToLower(key); oauthMembers[lk] || lk == "code" || lk == "assertion" {
+			spans = h.find.CredentialSpans(val) // the provider needs the value as sent
+		}
+		if len(spans) > 0 {
 			pairs[i] = k + "=" + url.QueryEscape(scanner.Apply(val, spans))
 			total += len(spans)
 		}
@@ -228,7 +237,7 @@ func looksText(s string) bool {
 
 // toUTF8 returns the body as UTF-8 text and a function that converts a changed
 // text back to the original charset and byte order mark.
-func toUTF8(b []byte, charset string) (string, func(string) ([]byte, error), error) {
+func toUTF8(b []byte, charset string) (string, func(string) ([]byte, error), bool, error) {
 	same := func(s string) ([]byte, error) { return []byte(s), nil }
 	var bom []byte
 	var enc encoding.Encoding
@@ -263,23 +272,23 @@ func toUTF8(b []byte, charset string) (string, func(string) ([]byte, error), err
 				err = errors.New("replacement charset")
 			}
 			if err != nil {
-				return "", nil, errors.New("unsupported charset " + charset + ": not inspected")
+				return "", nil, false, errors.New("unsupported charset " + charset + ": not inspected")
 			}
 			enc = e
 		}
 	}
 	if enc == nil {
-		return string(append(bom[:len(bom):len(bom)], b...)), same, nil
+		return string(append(bom[:len(bom):len(bom)], b...)), same, false, nil
 	}
 	dec, err := enc.NewDecoder().Bytes(b)
 	if err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
-	// Invalid input became U+FFFD: writing the text back would change those bytes.
-	if bytes.ContainsRune(dec, utf8.RuneError) && !bytes.Contains(b, []byte("\xef\xbf\xbd")) {
-		return "", nil, errors.New("invalid bytes for charset " + charset + ": not inspected")
-	}
-	back := func(s string) ([]byte, error) {
+	// The decode is lossy when the text does not encode back to the same bytes
+	// (an invalid byte became U+FFFD).
+	back, err := enc.NewEncoder().Bytes(dec)
+	lossy := err != nil || !bytes.Equal(back, b)
+	restore := func(s string) ([]byte, error) {
 		// A character that the charset lacks becomes an HTML escape: no error.
 		out, err := encoding.HTMLEscapeUnsupported(enc.NewEncoder()).Bytes([]byte(s))
 		if err != nil {
@@ -287,7 +296,7 @@ func toUTF8(b []byte, charset string) (string, func(string) ([]byte, error), err
 		}
 		return append(append([]byte{}, bom...), out...), nil
 	}
-	return string(dec), back, nil
+	return string(dec), restore, lossy, nil
 }
 
 func mustEncoding(name string) encoding.Encoding {
@@ -315,11 +324,12 @@ func (h *bodyHandler) part(header http.Header, pb []byte, depth int) ([]byte, in
 	if err != nil {
 		return pb, 0, errors.New("part with Content-Transfer-Encoding " + cte + " does not decode: not inspected")
 	}
-	inner := http.Header{"Content-Type": header.Values("Content-Type")}
+	inner := http.Header{"Content-Type": header.Values("Content-Type"), "Content-Encoding": header.Values("Content-Encoding")}
 	out, n, err := h.inspectEntity(inner, raw, depth)
 	if n == 0 {
 		return pb, 0, err
 	}
+	header.Del("Content-Encoding") // the changed part is plain
 	var enc bytes.Buffer
 	if cte == "base64" {
 		s := base64.StdEncoding.EncodeToString(out)
@@ -330,6 +340,7 @@ func (h *bodyHandler) part(header http.Header, pb []byte, depth int) ([]byte, in
 		enc.WriteString(s)
 	} else {
 		w := quotedprintable.NewWriter(&enc)
+		w.Binary = true // keep every line break as it is
 		_, _ = w.Write(out)
 		_ = w.Close()
 	}
