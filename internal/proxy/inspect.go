@@ -111,8 +111,24 @@ func isBinaryType(mt string) bool {
 	return false
 }
 
+// fakeMediaText reports data that starts with a media magic but holds plain
+// text after it: not a real container, so it is scanned.
+func fakeMediaText(b []byte) bool {
+	return hasMediaMagic(b) && !hasBinaryHead(b, 8) && !bytes.ContainsRune(b[min(8, len(b)):], 0)
+}
+
 // inspectPlain scans a decoded body by its media type.
 func (h *bodyHandler) inspectPlain(plain []byte, mt, charset, boundary string, depth int) ([]byte, int, error) {
+	if fakeMediaText(plain) && !strings.HasPrefix(mt, "multipart/") {
+		// The magic bytes are not valid UTF-8: scan the text as it is, with the
+		// magic replaced. A body that changes is sent with the replacement.
+		text := []byte("\uFFFD" + strings.ToValidUTF8(string(plain[min(8, len(plain)):]), "\uFFFD"))
+		out, n, err := h.inspectPlain(text, mt, charset, boundary, depth)
+		if n == 0 {
+			return plain, 0, err
+		}
+		return out, n, errors.Join(err, errors.New("media magic without a media structure: scanned as text"))
+	}
 	if strings.HasPrefix(mt, "multipart/") {
 		return h.multipart(plain, boundary, depth)
 	}
@@ -235,9 +251,10 @@ func (h *bodyHandler) form(text string) (string, int) {
 	return strings.Join(pairs, "&"), total
 }
 
-// looksText reports whether the data is text that can be scanned.
+// looksText reports whether the data is text that can be scanned. A real media
+// container (see validMedia) is not text; data that only starts with media magic is.
 func looksText(s string) bool {
-	return utf8.ValidString(s) && !strings.ContainsRune(s, 0) && !hasMediaMagic([]byte(s))
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0) && !validMedia([]byte(s), false)
 }
 
 // toUTF8 returns the body as UTF-8 text and a function that converts a changed

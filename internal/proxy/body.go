@@ -234,7 +234,7 @@ func declaredMedia(obj *node) bool {
 
 // isMediaPayload reports a whole-string base64 value (or a base64 data URL)
 // that is media. The bytes must decode and validate as a known media format
-// (header and structure, see validMedia). A declared media type (declared, or the
+// (magic and structure, see validMedia); text in its metadata does not matter. A declared media type (declared, or the
 // MIME of the data URL) alone is not enough: a payload of text under
 // "image/png" is scanned. A bare MPEG or ADTS sync is too short to prove media:
 // it needs the declared type. Only that is opaque: a rule would break it. Member
@@ -269,6 +269,8 @@ func isMediaPayload(s string, declared bool) bool {
 // validMedia reports whether raw is really a medium of a known format: the
 // header and the structure must hold. Data that merely starts with media magic,
 // or that is declared as media, is not enough: text after a PNG signature is text.
+// A recognised container is media whatever text its metadata holds: a real
+// image, audio, video or document cannot leak text, and a scan would corrupt it.
 func validMedia(raw []byte, declared bool) bool {
 	switch {
 	case bytes.HasPrefix(raw, []byte("\x89PNG\r\n\x1a\n")):
@@ -284,14 +286,14 @@ func validMedia(raw []byte, declared bool) bool {
 		// A streamed file holds 0 or 0xFFFFFFFF there.
 		size := binary.LittleEndian.Uint32(raw[4:8])
 		sized := size == 0 || size == 0xffffffff || int(size)+8 == len(raw) || int(size)+9 == len(raw)
-		return sized && !looksLikeTextRun(raw[12:], containerRun)
+		return sized && hasBinaryHead(raw, 12)
 	case len(raw) >= 14 && raw[0] == 'B' && raw[1] == 'M':
-		// BMP: the header holds the file size. Pixel data may look like text.
-		return int(binary.LittleEndian.Uint32(raw[2:6])) == len(raw) && hasMediaMagic(raw) && !looksLikeText(raw[14:])
+		// BMP: the header holds the file size.
+		return int(binary.LittleEndian.Uint32(raw[2:6])) == len(raw) && hasMediaMagic(raw) && hasBinaryHead(raw, 2)
 	case bytes.HasPrefix(raw, []byte("PK\x03\x04")):
-		return declared && validZip(raw)
+		return validZip(raw) && (declared || officeZip(raw)) && hasBinaryHead(raw, 4)
 	case bytes.HasPrefix(raw, []byte("II*\x00")), bytes.HasPrefix(raw, []byte("MM\x00*")):
-		// TIFF: the first directory must lie inside the data. Pixels may look like text.
+		// TIFF: the first directory must lie inside the data.
 		if len(raw) < 8 {
 			return false
 		}
@@ -300,21 +302,57 @@ func validMedia(raw []byte, declared bool) bool {
 			order = binary.LittleEndian
 		}
 		off := order.Uint32(raw[4:8])
-		return off >= 8 && int(off)+2 <= len(raw) && !looksLikeText(raw[8:])
+		return off >= 8 && int(off)+2 <= len(raw) && hasBinaryHead(raw, 8)
 	case bytes.HasPrefix(raw, []byte("\x00\x00\x01\x00")):
 		// ICO: a small image count, and the first entry inside the data.
 		if len(raw) < 22 {
 			return false
 		}
 		count := binary.LittleEndian.Uint16(raw[4:6])
-		return count > 0 && count < 256 && int(binary.LittleEndian.Uint32(raw[18:22])) < len(raw) && !looksLikeText(raw[22:])
+		return count > 0 && count < 256 && int(binary.LittleEndian.Uint32(raw[18:22])) < len(raw) && hasBinaryHead(raw, 4)
 	case hasMediaMagic(raw):
-		// A known container (video, audio, OLE): no long readable text run.
-		// Encoder tags (x264 options, ID3, iXML) are short; a hidden file is not.
-		return !looksLikeTextRun(raw, containerRun)
-	case declared && hasAudioSync(raw), declared:
+		// A recognised container (mp4/mov/avif/heic, webm/mkv, ogg, mp3, flac,
+		// OLE, ...): media, whatever text its metadata holds. Only a start that
+		// is plain text after the magic is not a container.
+		return hasBinaryHead(raw, 8)
+	case declared && hasAudioSync(raw):
+		return hasBinaryHead(raw, 4)
+	case declared:
 		// Declared as media with no known magic: any readable run is text.
 		return !looksLikeText(raw)
+	}
+	return false
+}
+
+// hasBinaryHead reports a byte that is not printable text within the 512 bytes
+// after the first skip bytes (the magic). A real container has binary header
+// fields there; "magic, then prose" has none and is text.
+func hasBinaryHead(raw []byte, skip int) bool {
+	if len(raw) <= skip {
+		return false
+	}
+	for _, c := range raw[skip:min(len(raw), skip+512)] {
+		if c < 0x20 && c != '\n' && c != '\r' && c != '\t' || c >= 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// officeZip reports a zip whose first entry is one of an office or ODF package.
+func officeZip(raw []byte) bool {
+	if len(raw) < 30 {
+		return false
+	}
+	n := int(binary.LittleEndian.Uint16(raw[26:28]))
+	if 30+n > len(raw) {
+		return false
+	}
+	name := string(raw[30 : 30+n])
+	for _, p := range []string{"[Content_Types].xml", "_rels/", "docProps/", "mimetype", "META-INF/", "word/", "xl/", "ppt/"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
 	}
 	return false
 }
@@ -328,9 +366,6 @@ func hasAudioSync(raw []byte) bool {
 // Compressed media has none; a hidden secret in text does. A flat run (the same
 // few bytes) is pixel or sample data, not text.
 func looksLikeText(raw []byte) bool { return looksLikeTextRun(raw, 64) }
-
-// containerRun is the run that marks text in a video, audio or RIFF container.
-const containerRun = 1024
 
 func looksLikeTextRun(raw []byte, minRun int) bool {
 	const minDistinct = 16

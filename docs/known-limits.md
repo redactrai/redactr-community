@@ -74,6 +74,13 @@ so on) matches it.
   `X-Redactr-Status: passthrough`. A multipart part with `Content-Transfer-Encoding: base64` or `quoted-printable`
   is decoded, scanned and encoded again when it changes. A part that does not
   decode is reported as not inspected.
+- Real media is never scanned: images, audio, video and documents (PNG, JPEG, GIF,
+  BMP, TIFF, ICO, WebP, AVIF/HEIC, MP4/MOV, WebM/MKV, Ogg, MP3, FLAC, WAV, PDF,
+  OLE2 and zip-based office files) in a JSON base64 value, a multipart part or a raw
+  body. Text in their metadata is not redacted: a scan could corrupt the file. A
+  payload that only starts with a media magic, with plain text after it, is
+  scanned as text. A crafted file with a valid header and a hidden text secret in
+  its metadata is not caught.
 - Many HTTP clients (Go's `net/http` for one) never send `localhost` or loopback
   addresses to a proxy, also after `redactr allow localhost`.
 
