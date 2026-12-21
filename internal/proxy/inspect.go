@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/htmlindex"
+	"golang.org/x/text/encoding/unicode/utf32"
 
 	"github.com/redactrai/redactr-community/internal/scanner"
 )
@@ -192,6 +193,11 @@ func (h *bodyHandler) inspectPlain(plain []byte, mt, charset, boundary string, d
 			out, n = h.text(text)
 		}
 	}
+	if incomplete == nil && isTextType(mt) && strings.ContainsRune(text, 0) {
+		// Text with NUL bytes and no decoder (UTF-16 or UTF-32 without a mark):
+		// the rules cannot match across the NULs, so it is not stamped clean.
+		incomplete = errors.New("NUL bytes in a text body: not fully inspected")
+	}
 	if lossy && incomplete == nil {
 		// Invalid bytes became U+FFFD: a redaction still goes out, the stray
 		// bytes in the body change, and the body counts as not fully inspected.
@@ -302,6 +308,11 @@ func toUTF8(b []byte, charset string) (string, func(string) ([]byte, error), boo
 	var bom []byte
 	var enc encoding.Encoding
 	switch {
+	// UTF-32 marks first: the UTF-32LE mark starts with the UTF-16LE mark.
+	case bytes.HasPrefix(b, []byte{0xff, 0xfe, 0, 0}):
+		bom, enc = b[:4], utf32.UTF32(utf32.LittleEndian, utf32.IgnoreBOM)
+	case bytes.HasPrefix(b, []byte{0, 0, 0xfe, 0xff}):
+		bom, enc = b[:4], utf32.UTF32(utf32.BigEndian, utf32.IgnoreBOM)
 	case bytes.HasPrefix(b, []byte{0xff, 0xfe}):
 		bom, enc = b[:2], mustEncoding("utf-16le")
 	case bytes.HasPrefix(b, []byte{0xfe, 0xff}):
