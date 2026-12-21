@@ -24,10 +24,6 @@ import (
 // inspection (status "passthrough").
 var uninspected atomic.Int64
 
-// Uninspected returns the number of requests to listed hosts that the proxy
-// forwarded without inspecting the body.
-func Uninspected() int64 { return uninspected.Load() }
-
 // errBinary says the content is binary: there is no text to scan.
 var errBinary = errors.New("binary body: not inspected")
 
@@ -126,11 +122,8 @@ func (h *bodyHandler) inspectPlain(plain []byte, mt, charset, boundary string, d
 		return h.multipart(plain, boundary, depth)
 	}
 	// A file under octet-stream or SVG may be text (.env, .toml): look at the bytes.
-	ambiguous := mt == "application/octet-stream" || mt == "image/svg+xml"
+	// A binary label is not trusted either: text under it is scanned.
 	if isBinaryType(mt) {
-		if !ambiguous {
-			return plain, 0, errBinary
-		}
 		if sniffed, _, _, err := toUTF8(plain, charset); err != nil || !looksText(sniffed) {
 			return plain, 0, errBinary
 		}

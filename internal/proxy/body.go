@@ -193,7 +193,7 @@ func hasMediaMagic(raw []byte) bool {
 		return false
 	}
 	switch {
-	case b[4:8] == "ftyp", b[:4] == "RIFF" && strings.Contains("WEBP WAVE AVI ", b[8:12]), b[:4] == "FORM" && (b[8:12] == "AIFF" || b[8:12] == "AIFC"):
+	case b[4:8] == "ftyp", b[:4] == "RIFF" && riffForm(b[8:12]), b[:4] == "FORM" && (b[8:12] == "AIFF" || b[8:12] == "AIFC"):
 		return true
 	case b[0] == 'B' && b[1] == 'M' && b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0: // BMP
 		return true
@@ -279,7 +279,7 @@ func validMedia(raw []byte, declared bool) bool {
 		return validGIF(raw)
 	case bytes.HasPrefix(raw, []byte("%PDF-")):
 		return validPDF(raw)
-	case len(raw) >= 12 && string(raw[:4]) == "RIFF" && strings.Contains("WEBP WAVE AVI ", string(raw[8:12])):
+	case len(raw) >= 12 && string(raw[:4]) == "RIFF" && riffForm(string(raw[8:12])):
 		// The chunk size covers the file after the first 8 bytes (plus 1 pad byte).
 		// A streamed file holds 0 or 0xFFFFFFFF there.
 		size := binary.LittleEndian.Uint32(raw[4:8])
@@ -352,6 +352,11 @@ func looksLikeText(raw []byte) bool {
 	return check(len(raw))
 }
 
+// riffForm reports a RIFF form type of a media file.
+func riffForm(s string) bool { return s == "WEBP" || s == "WAVE" || s == "AVI " }
+
+// validPNG checks the chunk structure. Text inside a chunk of a well-formed
+// image is not scanned: that is part of the accepted limit for containers.
 func validPNG(raw []byte) bool {
 	pos := 8
 	first := true
@@ -742,7 +747,7 @@ var skippedMembers = map[string]bool{
 // value (an email, a sentence) is scanned in full.
 var idMembers = map[string]bool{
 	"metadata": true, "user_id": true, "session_id": true, "thread_id": true, "assistant_id": true,
-	"run_id": true, "prompt_cache_key": true, "safety_identifier": true, "vector_store_ids": true,
+	"run_id": true, "prompt_cache_key": true, "safety_identifier": true, "vector_store_ids": true, "training_file": true, "validation_file": true, "fine_tuned_model": true,
 }
 
 // idShaped reports a token of id characters with a letter in it.
@@ -763,10 +768,15 @@ func idShaped(s string) bool {
 	return letter
 }
 
+// idSuffix reports a member name that ends like an id name: file_id, fileIds.
+func idSuffix(key string) bool {
+	return strings.HasSuffix(key, "_id") || strings.HasSuffix(key, "_ids") || strings.HasSuffix(key, "Id") || strings.HasSuffix(key, "Ids")
+}
+
 // idWalk scans the strings below n except those that are id-shaped.
 func (r *redactor) idWalk(n *node, key string) {
 	if n.str != nil {
-		if (idMembers[key] && key != "metadata" || strings.HasSuffix(key, "_id") || strings.HasSuffix(key, "_ids") || strings.HasSuffix(key, "Id") || strings.HasSuffix(key, "Ids")) && idShaped(*n.str) {
+		if (idMembers[key] && key != "metadata" || idSuffix(key)) && idShaped(*n.str) {
 			r.credentials(n) // an id passes, a credential in its place does not
 		} else {
 			r.str(n, key)
@@ -829,7 +839,7 @@ func (r *redactor) request(n *node, top bool) {
 		case key == "body" && kid.object: // a wrapped batch item: {"custom_id": ..., "body": {...}}
 			r.request(kid, false)
 		case skippedMembers[key] || isOpaque(key) || oauthMembers[strings.ToLower(key)]:
-		case idMembers[key]:
+		case idMembers[key], idSuffix(key) && !r.credOnly:
 			if r.credOnly {
 				r.credWalk(kid, key)
 			} else {

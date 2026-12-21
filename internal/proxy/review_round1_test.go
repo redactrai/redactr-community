@@ -203,3 +203,21 @@ func TestReview_LoneWildcardMatchesNothing(t *testing.T) {
 		t.Error("a lone * must match nothing")
 	}
 }
+
+// Text under a binary label is scanned.
+func TestReview_TextUnderBinaryLabelScanned(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	body := "--b\r\nContent-Type: image/png\r\n\r\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\r\n--b--\r\n"
+	hdr := http.Header{"Content-Type": {"multipart/form-data; boundary=b"}}
+	out, n, _ := h.inspect(hdr, []byte(body))
+	if n == 0 || strings.Contains(string(out), "wJalrXUtnFEMI") {
+		t.Errorf("secret under image/png label forwarded: n=%d %s", n, out)
+	}
+}
+
+func TestReview_IdSuffixAndFileMembersUnchanged(t *testing.T) {
+	body := `{"training_file":"file-AbC123xYz789QrStUvWx","conversation_id":"conv_Zq8wXv2LmT9kPd4Rt7Yb","fine_tuned_model":"ft:gpt-4o-mini:acme::AbC123xYz789","messages":[]}`
+	if out := redactBody(t, body); out != body {
+		t.Errorf("rewritten: %s", out)
+	}
+}

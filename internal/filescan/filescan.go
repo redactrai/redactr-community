@@ -127,6 +127,18 @@ func isBinary(head []byte) bool { return utf16BOM(head) == 0 && looksBinary(head
 // gitBulkDir names the folders in a .git folder that hold no config or hook.
 var gitBulkDir = map[string]bool{"objects": true, "refs": true, "logs": true, "lfs": true, "modules": true}
 
+// gitAncestor returns the nearest .git folder above path.
+func gitAncestor(path string) string {
+	for p := path; ; p = filepath.Dir(p) {
+		if filepath.Base(p) == gitDir {
+			return p
+		}
+		if filepath.Dir(p) == p {
+			return ""
+		}
+	}
+}
+
 // inGitDir reports whether a path has a .git folder in it.
 func inGitDir(path string) bool {
 	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
@@ -260,6 +272,8 @@ func walk(root string, opts Options, scanGit bool, fn func(textFile) error, fail
 	if filepath.Base(real) == gitDir {
 		opts.skipped(ClassGit, name)
 		gitRoot = real
+	} else if inGitDir(real) {
+		gitRoot = gitAncestor(real) // a path inside .git: the same file rules apply
 	}
 	return filepath.WalkDir(real, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
