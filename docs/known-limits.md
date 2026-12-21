@@ -48,6 +48,11 @@ so on) matches it.
   `REDACTR_STRICT=1`. `redactr run` and `shell` do not add a `NO_PROXY` entry for
   loopback: a client sends `http://localhost:4000` to the proxy unless your own
   `NO_PROXY` names it.
+- `redactr scan` prints a warning for each class of path it does not read: `vendor`
+  folders (use `--include-vendor` to read them), `node_modules`, binary files (a NUL
+  byte in the first 8000 bytes) and the `.git` folder, of which only config files and
+  hooks are scanned, never objects. UTF-16 files with a byte order mark are decoded
+  and scanned. `--redact` never rewrites a file in `.git`.
 - `redactr run` and `shell` compare `NO_PROXY` entries with allow-listed host
   names only. An IP address or a CIDR range (`10.0.0.0/8`) is kept as it is and
   is not resolved: if a provider name resolves into such a range, traffic to it
