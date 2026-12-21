@@ -21,3 +21,50 @@ func TestMigrate(t *testing.T) {
 		t.Fatalf("expected migrated file at ~/.redactr/ca.pem: %v", err)
 	}
 }
+
+func mode(t *testing.T, p string) os.FileMode {
+	t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Mode().Perm()
+}
+
+func TestSaveUsesPrivateModes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := Save(Config{FirstRunSeen: true}); err != nil {
+		t.Fatal(err)
+	}
+	if m := mode(t, Dir()); m != 0o700 {
+		t.Errorf("dir mode %o, want 700", m)
+	}
+	if m := mode(t, path()); m != 0o600 {
+		t.Errorf("config mode %o, want 600", m)
+	}
+}
+
+func TestTightenFixesExistingInstall(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := os.MkdirAll(Dir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{"config.json", "proxy.log", "daemon.json", "proxy-state.json", "ca.key"}
+	for _, f := range files {
+		if err := os.WriteFile(filepath.Join(Dir(), f), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(Dir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	Tighten() // also must not fail when some files are missing
+	if m := mode(t, Dir()); m != 0o700 {
+		t.Errorf("dir mode %o, want 700", m)
+	}
+	for _, f := range files {
+		if m := mode(t, filepath.Join(Dir(), f)); m != 0o600 {
+			t.Errorf("%s mode %o, want 600", f, m)
+		}
+	}
+}

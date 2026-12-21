@@ -55,9 +55,32 @@ func Load() Config {
 	return c
 }
 func Save(c Config) error {
-	if err := os.MkdirAll(Dir(), 0o755); err != nil {
+	if err := EnsureDir(); err != nil {
 		return err
 	}
 	b, _ := json.MarshalIndent(c, "", "  ")
-	return os.WriteFile(path(), b, 0o644)
+	if err := os.WriteFile(path(), b, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path(), 0o600) // WriteFile keeps the mode of an existing file
+}
+
+// EnsureDir creates the config dir with mode 0700 and tightens an existing one.
+func EnsureDir() error {
+	if err := os.MkdirAll(Dir(), 0o700); err != nil {
+		return err
+	}
+	return os.Chmod(Dir(), 0o700)
+}
+
+// Tighten makes the config dir private and the state, log and key files
+// readable by the owner only. It is best effort: it never fails the caller,
+// and it skips files that do not exist. It repairs installs made by older versions.
+func Tighten() {
+	if EnsureDir() != nil {
+		return
+	}
+	for _, p := range []string{path(), filepath.Join(Dir(), "proxy.log"), DaemonPath(), ProxyStatePath(), CAKeyPath()} {
+		_ = os.Chmod(p, 0o600)
+	}
 }
