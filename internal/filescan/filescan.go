@@ -433,7 +433,7 @@ func redactBytes(path string, b, raw []byte, mode fs.FileMode, order int, sc *sc
 	if order != 0 {
 		// Write back only a file that decodes without loss: an odd trailing byte
 		// or a lone surrogate would change bytes other than the secret.
-		if !bytes.Equal(encodeUTF16(string(b), order), raw) {
+		if cur, err := os.ReadFile(path); err != nil || !bytes.Equal(cur, raw) || !bytes.Equal(encodeUTF16(string(b), order), raw) {
 			return 0, fmt.Errorf("%s: UTF-16 file does not round-trip: not redacted", path)
 		}
 		out = encodeUTF16(red, order)

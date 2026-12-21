@@ -206,18 +206,27 @@ func (h *bodyHandler) form(text string) (string, int) {
 			continue
 		}
 		key, e1 := url.QueryUnescape(k)
-
+		if e1 != nil {
+			key = k
+		}
+		// The provider needs these values as sent: only credentials go.
+		lk := strings.ToLower(key)
+		keep := oauthMembers[lk] || lk == "code" || lk == "assertion"
 		val, e2 := url.QueryUnescape(v)
 		if e1 != nil || e2 != nil { // not valid escaping: scan the raw text
-			if spans := h.find.Spans(v); len(spans) > 0 {
+			spans := h.find.Spans(v)
+			if keep {
+				spans = h.find.CredentialSpans(v)
+			}
+			if len(spans) > 0 {
 				pairs[i] = k + "=" + scanner.Apply(v, spans)
 				total += len(spans)
 			}
 			continue
 		}
 		spans := h.find.SpansKeyed(key, val)
-		if lk := strings.ToLower(key); oauthMembers[lk] || lk == "code" || lk == "assertion" {
-			spans = h.find.CredentialSpans(val) // the provider needs the value as sent
+		if keep {
+			spans = h.find.CredentialSpans(val)
 		}
 		if len(spans) > 0 {
 			pairs[i] = k + "=" + url.QueryEscape(scanner.Apply(val, spans))
@@ -284,10 +293,10 @@ func toUTF8(b []byte, charset string) (string, func(string) ([]byte, error), boo
 	if err != nil {
 		return "", nil, false, err
 	}
-	// The decode is lossy when the text does not encode back to the same bytes
-	// (an invalid byte became U+FFFD).
+	// The decode is lossy when an invalid byte became U+FFFD: the text then does
+	// not encode back to the same bytes. A valid text may encode to other bytes.
 	back, err := enc.NewEncoder().Bytes(dec)
-	lossy := err != nil || !bytes.Equal(back, b)
+	lossy := err != nil || bytes.ContainsRune(dec, utf8.RuneError) && !bytes.Equal(back, b)
 	restore := func(s string) ([]byte, error) {
 		// A character that the charset lacks becomes an HTML escape: no error.
 		out, err := encoding.HTMLEscapeUnsupported(enc.NewEncoder()).Bytes([]byte(s))
