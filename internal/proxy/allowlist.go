@@ -19,6 +19,18 @@ var DefaultAllowHosts = []string{
 	"copilot-proxy.githubusercontent.com",
 	"generativelanguage.googleapis.com",
 	"cloudcode-pa.googleapis.com",
+	"api.mistral.ai",
+	"api.groq.com",
+	"openrouter.ai",
+	"api.x.ai",
+	"api.deepseek.com",
+	"api.cohere.com",
+	"api.together.xyz",
+	"api.perplexity.ai",
+	"claude.ai",
+	"*.openai.azure.com",
+	"bedrock-runtime.*.amazonaws.com",
+	"*-aiplatform.googleapis.com",
 }
 
 type Allowlist struct{ patterns []string }
@@ -49,7 +61,11 @@ func hostOnly(hostport string) string {
 func (a *Allowlist) Match(hostport string) bool {
 	host := hostOnly(hostport)
 	for _, p := range a.patterns {
-		if strings.HasPrefix(p, "*.") {
+		if i := strings.Index(p, "*"); i > 0 || (i == 0 && !strings.HasPrefix(p, "*.")) {
+			if globHost(p, host) {
+				return true
+			}
+		} else if strings.HasPrefix(p, "*.") {
 			if host == p[2:] || strings.HasSuffix(host, p[1:]) {
 				return true
 			}
@@ -58,6 +74,30 @@ func (a *Allowlist) Match(hostport string) bool {
 		}
 	}
 	return false
+}
+
+// globHost matches a pattern with a wildcard that is not the "*." prefix, for
+// example "bedrock-runtime.*.amazonaws.com". The pattern and the host must have
+// the same number of labels. A "*" stands for text inside one label only, and
+// must match at least one character.
+func globHost(pattern, host string) bool {
+	pl, hl := strings.Split(pattern, "."), strings.Split(host, ".")
+	if len(pl) != len(hl) {
+		return false
+	}
+	for i := range pl {
+		if !strings.Contains(pl[i], "*") {
+			if pl[i] != hl[i] {
+				return false
+			}
+			continue
+		}
+		pre, suf, _ := strings.Cut(pl[i], "*")
+		if len(hl[i]) <= len(pre)+len(suf) || !strings.HasPrefix(hl[i], pre) || !strings.HasSuffix(hl[i], suf) {
+			return false
+		}
+	}
+	return true
 }
 
 // Exempts reports whether a NO_PROXY entry would send traffic for an
