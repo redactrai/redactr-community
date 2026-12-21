@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/andybalholm/brotli"
 	"github.com/elazarl/goproxy"
 	"github.com/klauspost/compress/zstd"
 	"github.com/redactrai/redactr-community/internal/certgen"
@@ -73,25 +74,6 @@ func (h *bodyHandler) handleBody(body []byte) ([]byte, int, error) {
 	return out, r.count, nil
 }
 
-// inspect redacts one request body. An error says why it was not inspected.
-func (h *bodyHandler) inspect(header http.Header, body []byte) ([]byte, int, error) {
-	if len(body) == 0 {
-		return body, 0, nil
-	}
-	if strings.HasPrefix(strings.ToLower(header.Get("Content-Type")), "multipart/") {
-		return body, 0, errors.New("multipart body: not inspected")
-	}
-	plain, err := decode(body, header.Get("Content-Encoding"))
-	if err != nil {
-		return body, 0, err
-	}
-	out, n, err := h.handleBody(plain)
-	if err != nil || n == 0 {
-		return body, 0, err // the original bytes, still encoded
-	}
-	return out, n, nil
-}
-
 // refuse is the answer to a request that is not forwarded; why says who blocked it.
 func refuse(req *http.Request, why string, reason error) *http.Response {
 	body, _ := json.Marshal(map[string]any{"error": map[string]string{ // strings always encode
@@ -115,6 +97,8 @@ func decode(body []byte, encoding string) ([]byte, error) {
 		zr, err = gzip.NewReader(bytes.NewReader(body))
 	case "deflate":
 		zr, err = zlib.NewReader(bytes.NewReader(body))
+	case "br":
+		zr = io.NopCloser(brotli.NewReader(bytes.NewReader(body)))
 	case "zstd":
 		var d *zstd.Decoder
 		d, err = zstd.NewReader(bytes.NewReader(body), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(maxDecoded))
@@ -221,7 +205,11 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 		case websocket:
 			skipped = errors.New("websocket frames are not inspected")
 		default:
-			newBody, n, skipped = bh.inspect(req.Header, body)
+			if listed {
+				newBody, n, skipped = bh.inspect(req.Header, body)
+			} else {
+				newBody, n, skipped = bh.inspectJSON(req.Header, body)
+			}
 		}
 		if skipped != nil {
 			if !listed { // not ours to judge: forward what we could not inspect
@@ -231,6 +219,7 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 				return req, nil
 			}
 			status = statusPassthrough
+			uninspected.Add(1)
 			// A websocket upgrade is a GET; only a GET without a body passes.
 			if strict && listed && (websocket || req.Method != http.MethodGet || len(body) > 0) {
 				ctx.UserData = statusBlocked
@@ -241,14 +230,27 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 			req.Header.Del("Content-Encoding") // the rewritten body is plain
 		}
 
+		// The URL and the headers are scanned for every request to a listed
+		// host, also when the body could not be read.
+		meta := 0
+		if listed {
+			meta = bh.scanRequestMeta(req)
+			if meta > 0 && status == statusClean {
+				status = statusFull
+			}
+		}
+
 		ctx.UserData = status
 		if !hasBody {
+			if onRedact != nil && meta > 0 {
+				onRedact(req.Host, meta)
+			}
 			return req, nil
 		}
 		req.Body = io.NopCloser(bytes.NewReader(newBody))
 		req.ContentLength = int64(len(newBody))
 		if onRedact != nil {
-			onRedact(req.Host, n)
+			onRedact(req.Host, n+meta)
 		}
 
 		return req, nil

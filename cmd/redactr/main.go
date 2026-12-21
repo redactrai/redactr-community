@@ -479,6 +479,9 @@ func runDoctor() {
 		_ = resp.Body.Close()
 	}
 	fmt.Printf("\nupstream key exchange: %s\n", upstreamKeyExchange("api.anthropic.com:443"))
+	fmt.Println()
+	fmt.Println("note: a request body that redactr cannot read (binary data, an unknown Content-Encoding or charset, a body over 100 MB when decoded) passes unchanged.")
+	fmt.Println("      Its response carries X-Redactr-Status: passthrough. Set REDACTR_STRICT=1 to block such requests.")
 }
 
 // upstreamKeyExchange dials addr directly with the proxy's curve list and

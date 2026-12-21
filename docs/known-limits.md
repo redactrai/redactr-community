@@ -64,5 +64,13 @@ so on) matches it.
 - A passphrase of capitalised words and a number joined by `-` or `_`, such as
   `Summer-Holiday-Paris-2024`, is redacted. A passphrase of lower-case words, or
   words with `.` or `/`, is not found by the entropy rule: it reads as code.
+- The URL path, the URL query and the headers are scanned with the credential
+  rules only (AWS and GCP keys, JWT, private keys, connection strings, URL
+  passwords), because the broad rules would rewrite resource ids. Auth headers,
+  `key`/`token`-style query parameters and every query that holds a signature
+  (`sig=`, `X-Amz-Signature=` and so on) pass unchanged.
+- A request body that cannot be read (binary data, an unknown `Content-Encoding`
+  or charset, a body over 100 MB when decoded) passes unchanged with
+  `X-Redactr-Status: passthrough`. A base64 multipart part is scanned as text.
 - Many HTTP clients (Go's `net/http` for one) never send `localhost` or loopback
   addresses to a proxy, also after `redactr allow localhost`.
