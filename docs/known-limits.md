@@ -30,7 +30,7 @@ so on) matches it.
   header or an `X-Amz-Signature` query parameter), such as a Bedrock call with
   AWS credentials. The signature covers the body, so a redaction would make AWS
   refuse the request. The body passes unchanged with `X-Redactr-Status: passthrough`;
-  in strict mode the request is refused.
+  in strict mode the request is refused (HTTP 403).
 
 ## Redacted although it is not a secret
 

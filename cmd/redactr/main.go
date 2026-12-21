@@ -483,10 +483,20 @@ func runDoctor() {
 		fmt.Printf("  %-30s %s\n", host, probeResult(resp))
 		_ = resp.Body.Close()
 	}
-	fmt.Printf("\nupstream key exchange (direct probe from this machine, not through a proxy): %s\n", upstreamKeyExchange("api.anthropic.com:443"))
+	fmt.Printf("\n%s\n", keyExchangeLine(upstreamKeyExchange))
 	fmt.Println()
 	fmt.Println("note: a request body that redactr cannot read (binary data, an unknown Content-Encoding or charset, a body over 100 MB when decoded) passes unchanged.")
 	fmt.Println("      Its response carries X-Redactr-Status: passthrough. Set REDACTR_STRICT=1 to block such requests.")
+}
+
+// keyExchangeLine is the doctor line for the upstream key exchange. The probe
+// dials directly and ignores proxy settings, so it is skipped when HTTPS_PROXY
+// is set.
+func keyExchangeLine(probe func(addr string) string) string {
+	if os.Getenv("HTTPS_PROXY") != "" || os.Getenv("https_proxy") != "" {
+		return "upstream key exchange: skipped (HTTPS_PROXY is set)"
+	}
+	return "upstream key exchange (client-side check: direct probe from this machine, not through a proxy): " + probe("api.anthropic.com:443")
 }
 
 // upstreamKeyExchange dials addr directly with the proxy's curve list and
