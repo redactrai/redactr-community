@@ -629,6 +629,10 @@ func (r *redactor) apply(n *node, spans []scanner.Span) {
 // structure.
 func (r *redactor) data(n *node, key string, typedParts bool) {
 	if n.str != nil {
+		if idMembers[key] && key != "metadata" && idShaped(*n.str) {
+			r.credentials(n) // a known id member below an unknown object
+			return
+		}
 		r.str(n, key)
 		return
 	}
@@ -851,6 +855,8 @@ var modelListMembers = map[string]bool{
 var idMembers = map[string]bool{
 	"metadata": true, "user": true, "user_id": true, "session_id": true, "thread_id": true, "assistant_id": true,
 	"run_id": true, "prompt_cache_key": true, "safety_identifier": true, "vector_store_ids": true, "training_file": true, "validation_file": true, "fine_tuned_model": true,
+	"guardrailIdentifier": true, "guardrailVersion": true, "guardrail_id": true, "deployment_id": true, "deployment": true, "project_id": true,
+	"conversation_id": true, "trace_id": true, "request_id": true, "previous_response_id": true, "file_id": true,
 }
 
 // idShaped reports a token of id characters with a letter in it.

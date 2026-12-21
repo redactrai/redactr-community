@@ -43,6 +43,7 @@ so on) matches it.
 
 ## Redacted too much
 
+- Unknown JSON members in a proxied request are scanned fully, so an id-shaped value in an unlisted member can be redacted (the safe direction). Add the member name to `idMembers` in `internal/proxy/body.go` to exempt it.
 - A keyword match includes the key name, not only the value.
 - A database connection-string match runs to the next white space.
 

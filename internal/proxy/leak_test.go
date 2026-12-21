@@ -162,3 +162,15 @@ func TestHandleBody_DataURL(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleBody_ProviderIDMembersKept(t *testing.T) {
+	const id = "a1B2c3D4e5F6g7H8i9J0k1L2"
+	pre := `{"model":"m","messages":[{"role":"user","content":"hi"}],"guardrailConfig":{"guardrailIdentifier":"`
+	if got := redactBody(t, pre+id+`"}}`); !strings.Contains(got, id) {
+		t.Fatalf("guardrailIdentifier was redacted: %s", got)
+	}
+	got := redactBody(t, pre+`AKIAIOSFODNN7EXAMPLE"}}`)
+	if strings.Contains(got, "AKIAIOSFODNN7EXAMPLE") {
+		t.Fatalf("credential in guardrailIdentifier leaked: %s", got)
+	}
+}
