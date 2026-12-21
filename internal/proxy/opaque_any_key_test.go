@@ -15,7 +15,9 @@ import (
 // Member names and media types decide nothing.
 func TestHandleBody_OpaqueMediaTable(t *testing.T) {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
-	png := func(n int) string { return b64("\x89PNG\r\n\x1a\n" + strings.Repeat("\x00\xff\xfe\x01bin", n)) }
+	png := func(n int) string {
+		return base64.StdEncoding.EncodeToString(makePNG([]byte(strings.Repeat("\x00\xff\xfe\x01bin", n))))
+	}
 	der := b64("\x30\x82\x04\xa4" + strings.Repeat("\x02\x01\x00\x9a\xb3\xc4\xd5\x11\x77", 150))
 	hex := strings.Repeat("9f2c4e7a1b8d3056", 75)
 	csv := b64("user,password\nbob,Zq8wXv2LmT9k\nkey,AKIAIOSFODNN7EXAMPLE\n")
