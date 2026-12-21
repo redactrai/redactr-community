@@ -557,8 +557,10 @@ func (h *bodyHandler) scanQuery(u *url.URL) int {
 	}
 	n := 0
 	for i, p := range pairs {
-		_, v, ok := strings.Cut(p, "=")
-		if !ok || authParams[keys[i]] {
+		k, v, ok := strings.Cut(p, "=")
+		if !ok { // a bare token: a value with an empty key
+			k, v = "", p
+		} else if authParams[keys[i]] {
 			continue
 		}
 		dec, err := url.QueryUnescape(v)
@@ -566,8 +568,10 @@ func (h *bodyHandler) scanQuery(u *url.URL) int {
 			dec = v
 		}
 		if spans := h.find.CredentialSpans(dec); len(spans) > 0 {
-			k, _, _ := strings.Cut(p, "=")
-			pairs[i] = k + "=" + url.QueryEscape(scanner.Apply(dec, spans))
+			pairs[i] = url.QueryEscape(scanner.Apply(dec, spans))
+			if ok {
+				pairs[i] = k + "=" + pairs[i]
+			}
 			n += len(spans)
 		}
 	}

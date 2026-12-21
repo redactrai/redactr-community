@@ -795,7 +795,7 @@ var skippedMembers = map[string]bool{
 // of an id passes: a rewrite would break attribution or the lookup. Any other
 // value (an email, a sentence) is scanned in full.
 var idMembers = map[string]bool{
-	"metadata": true, "user_id": true, "session_id": true, "thread_id": true, "assistant_id": true,
+	"metadata": true, "user": true, "user_id": true, "session_id": true, "thread_id": true, "assistant_id": true,
 	"run_id": true, "prompt_cache_key": true, "safety_identifier": true, "vector_store_ids": true, "training_file": true, "validation_file": true, "fine_tuned_model": true,
 }
 

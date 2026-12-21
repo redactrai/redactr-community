@@ -77,3 +77,31 @@ func TestPDFWithPaddingAfterEOF(t *testing.T) {
 		t.Errorf("padded PDF was rewritten")
 	}
 }
+
+// The OpenAI top-level "user" holds an end-user id: an id-shaped value passes,
+// an email or a credential in its place is still redacted.
+func TestOpenAIUserIDPasses(t *testing.T) {
+	const id = "f3Kq9zR2pX7wL4mN8vC1bH6tY0sD5gJ2aE4uI9o"
+	in := `{"model":"x","user":"` + id + `","messages":[{"role":"user","content":"hi"}]}`
+	if out := redactBody(t, in); out != in {
+		t.Errorf("id was rewritten: %s", out)
+	}
+	for _, secret := range []string{"leak@example.com", "AKIAIOSFODNN7EXAMPLE"} {
+		out := redactBody(t, `{"model":"x","user":"`+secret+`","messages":[]}`)
+		if strings.Contains(out, secret) {
+			t.Errorf("%s leaked: %s", secret, out)
+		}
+	}
+}
+
+// A bare query token has no "=": it is a value with an empty key.
+func TestScanQueryBareToken(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	req, _ := http.NewRequest("GET", "https://api.example.com/v1/x?AKIAIOSFODNN7EXAMPLE&a=b", nil)
+	if n := h.scanRequestMeta(req); n == 0 || strings.Contains(req.URL.RawQuery, "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("bare token kept: n=%d %s", n, req.URL.RawQuery)
+	}
+	if !strings.Contains(req.URL.RawQuery, "a=b") {
+		t.Errorf("other pair changed: %s", req.URL.RawQuery)
+	}
+}
