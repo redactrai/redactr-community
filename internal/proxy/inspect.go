@@ -440,18 +440,29 @@ func (h *bodyHandler) multipart(body []byte, boundary string, depth int) ([]byte
 		return body, 0, err
 	}
 	total := 0
+	parts := 0           // parts written to out so far
 	var incomplete error // the first part that could not be inspected fully
+	// fail handles a reader error: the rewritten earlier parts stay, and the
+	// rest of the body goes on as sent, so a secret in a readable part is gone.
+	fail := func(err error) ([]byte, int, error) {
+		at := delimiterStart(body, boundary, parts)
+		if total == 0 || at < 0 {
+			return body, 0, err
+		}
+		out.Write(body[at:])
+		return out.Bytes(), total, err
+	}
 	for {
 		part, err := mr.NextRawPart() // raw: keeps Content-Transfer-Encoding as sent
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return body, 0, err
+			return fail(err)
 		}
 		pb, err := io.ReadAll(part)
 		if err != nil {
-			return body, 0, err
+			return fail(err)
 		}
 		nb, n, err := h.part(http.Header(part.Header), pb, depth+1)
 		if errors.Is(err, errBinary) {
@@ -467,12 +478,13 @@ func (h *bodyHandler) multipart(body []byte, boundary string, depth int) ([]byte
 		}
 		w, err := mw.CreatePart(part.Header)
 		if err != nil {
-			return body, 0, err
+			return fail(err)
 		}
 		if _, err := w.Write(nb); err != nil {
-			return body, 0, err
+			return fail(err)
 		}
 		total += n
+		parts++
 	}
 	if err := mw.Close(); err != nil {
 		return body, 0, err
@@ -481,6 +493,39 @@ func (h *bodyHandler) multipart(body []byte, boundary string, depth int) ([]byte
 		return body, 0, incomplete
 	}
 	return out.Bytes(), total, incomplete
+}
+
+// delimiterStart returns the offset in body of the line break that comes before
+// the delimiter line of part number idx (counting from 0), or -1 when there is
+// no such delimiter or no line break before it.
+func delimiterStart(body []byte, boundary string, idx int) int {
+	delim := []byte("--" + boundary)
+	for pos, n := 0, 0; pos < len(body); {
+		end := bytes.IndexByte(body[pos:], '\n')
+		line := body[pos:]
+		if end >= 0 {
+			line = body[pos : pos+end]
+		}
+		if rest, ok := bytes.CutPrefix(line, delim); ok {
+			if r := bytes.TrimRight(rest, " \t\r"); len(r) == 0 || string(r) == "--" {
+				if n == idx {
+					switch {
+					case pos >= 2 && body[pos-2] == '\r':
+						return pos - 2
+					case pos >= 1:
+						return pos - 1
+					}
+					return -1
+				}
+				n++
+			}
+		}
+		if end < 0 {
+			break
+		}
+		pos += end + 1
+	}
+	return -1
 }
 
 var errMultipart = errors.New("multipart body: not inspected")

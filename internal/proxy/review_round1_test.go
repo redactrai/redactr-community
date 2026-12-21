@@ -239,3 +239,43 @@ func TestReview_ShortEncoderTagInVideoIsMedia(t *testing.T) {
 		t.Error("an mp4 with a short encoder tag must stay media")
 	}
 }
+
+func TestMultipartReaderErrorKeepsEarlierRedactions(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	hdr := http.Header{"Content-Type": {"multipart/form-data; boundary=b"}}
+	first := "--b\r\nContent-Type: text/plain\r\n\r\nAKIAIOSFODNN7EXAMPLE\r\n"
+	cases := map[string]string{
+		"malformed header": "--b\r\nnot a header line\r\n\r\nxx\r\n--b--\r\n",
+		"truncated part":   "--b\r\nContent-Type: text/plain\r\n\r\nxx",
+	}
+	for name, tail := range cases {
+		out, n, err := h.inspect(hdr, []byte(first+tail))
+		if n == 0 || err == nil {
+			t.Fatalf("%s: want redaction and an error, got n=%d err=%v", name, n, err)
+		}
+		s := string(out)
+		if strings.Contains(s, "AKIAIOSFODNN7EXAMPLE") {
+			t.Errorf("%s: secret forwarded: %q", name, s)
+		}
+		if !strings.HasSuffix(s, "\r\n"+tail) {
+			t.Errorf("%s: the failing tail must stay as sent: %q", name, s)
+		}
+		if !strings.HasPrefix(s, "--b\r\nContent-Type: text/plain\r\n\r\n") {
+			t.Errorf("%s: structure changed: %q", name, s)
+		}
+	}
+}
+
+func TestMultipartReaderErrorInFirstPartPassesUnchanged(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	hdr := http.Header{"Content-Type": {"multipart/form-data; boundary=b"}}
+	for _, body := range []string{
+		"--b\r\nnot a header line\r\n\r\nxx\r\n--b--\r\n",
+		"--b\r\nContent-Type: text/plain\r\n\r\nxx",
+	} {
+		out, n, err := h.inspect(hdr, []byte(body))
+		if n != 0 || err == nil || string(out) != body {
+			t.Errorf("n=%d err=%v out=%q", n, err, out)
+		}
+	}
+}
