@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -386,6 +387,16 @@ func Scan(root string, sc *scanner.RegexScanner, link func(path string)) ([]Find
 	return ScanWith(root, sc, link, Options{})
 }
 
+// urlUserinfoBefore matches the text before a span that sits in the userinfo
+// part of a scheme://user[:pass]@host token.
+var urlUserinfoBefore = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s/@]*$`)
+
+// inURLUserinfo reports whether the text before start ends inside URL userinfo.
+func inURLUserinfo(text string, start int) bool {
+	line := text[strings.LastIndexByte(text[:start], '\n')+1 : start] // userinfo never spans lines
+	return urlUserinfoBefore.MatchString(line)
+}
+
 // ScanWith is Scan with options. It also reads the config files and the hooks
 // inside .git folders.
 func ScanWith(root string, sc *scanner.RegexScanner, link func(path string), opts Options) ([]Finding, error) {
@@ -397,10 +408,14 @@ func ScanWith(root string, sc *scanner.RegexScanner, link func(path string), opt
 		breaks := lineBreaks(text)
 		// Merged spans: one secret is one finding, as --redact counts it.
 		for _, sp := range sc.Spans(text) {
-			if file.inGit && sp.Label == "EMAIL" {
-				continue // git stores the user's own address in config: no finding
+			label := sp.Label
+			if file.inGit && label == "EMAIL" {
+				if !inURLUserinfo(text, sp.Start) {
+					continue // git stores the user's own address in config: no finding
+				}
+				label = "URL-CREDENTIAL" // user[:pass]@host in a remote URL, not an address
 			}
-			out = append(out, Finding{Path: file.path, Line: sort.SearchInts(breaks, sp.Start) + 1, Label: sp.Label})
+			out = append(out, Finding{Path: file.path, Line: sort.SearchInts(breaks, sp.Start) + 1, Label: label})
 		}
 		return nil
 	}, failed, link)
