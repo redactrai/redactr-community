@@ -41,6 +41,7 @@ Other commands:
 - `redactr doctor` — run status checks plus a live interception probe
 - `redactr allow <host>` — add a host to the MITM allowlist
 - `redactr telemetry on|off|status`
+- `redactr serve [--listen host:port]` — run the detection service (see below)
 
 On **Windows or Linux** (or to install manually on macOS), grab a binary for your OS and chip from the **[Releases page](https://github.com/redactrai/redactr-community/releases)** — `.zip` for Windows (x64), `.tar.gz` for Linux (x64/arm64) and macOS. Each release ships SHA-256 checksums.
 
@@ -58,6 +59,61 @@ A certificate failure returns `502 Bad Gateway` with the cause. A proxy that alr
 the variables it started with, so restart it after a change. redactr ignores its own CA in these
 variables. Other upstream errors (a non-certificate error or a failed TLS handshake) still drop
 the connection without a 502.
+
+## Detection service (Presidio-compatible)
+
+`redactr serve` answers Presidio's `POST /analyze`, `POST /anonymize` and `GET /health` on
+`127.0.0.1:5002`. Detection uses the same rules as the proxy. Request text is not logged.
+
+The service has **no authentication**. Keep it on loopback or on a private network.
+
+Run it in a container (use `docker` or `podman`):
+```bash
+podman build -t redactr-serve -f Containerfile .
+podman run -d --rm -p 127.0.0.1:5002:5002 redactr-serve
+```
+Always publish the port on `127.0.0.1`, as shown.
+
+To use it with [LiteLLM's Presidio guardrail](https://docs.litellm.ai/docs/proxy/guardrails/pii_masking_v2),
+set both variables where LiteLLM runs:
+```bash
+export PRESIDIO_ANALYZER_API_BASE=http://127.0.0.1:5002
+export PRESIDIO_ANONYMIZER_API_BASE=http://127.0.0.1:5002
+```
+If LiteLLM runs in a container, use the address of the service on the container network, not `127.0.0.1`.
+
+**Required:** set `output_parse_pii: true` or `pii_entities_config` in the guardrail. Without one of
+these, LiteLLM sends the text **unmasked** to the model when the service returns an error or is down.
+
+With `output_parse_pii: true`, also set `presidio_filter_scope: input`. LiteLLM's default, `both`,
+masks the response again, so you get placeholders instead of your own values. A tested configuration
+is in [`test/litellm/`](test/litellm/).
+
+### Supported entities
+
+`GET /supportedentities` lists the types that the detector finds:
+`AWS_ACCESS_KEY`, `AWS_SECRET_KEY`, `CC_EXPIRY`, `CONNECTION_STRING`, `CREDIT_CARD`,
+`ENV_SECRET`, `GCP_API_KEY`, `GENERIC_SECRET`, `HIGH_ENTROPY`, `IBAN_CODE`, `IMEI`,
+`INSURANCE_ID`, `IP_ADDRESS`, `JWT`, `MAC_ADDRESS`, `NL_BSN`, `PHONE_NUMBER`,
+`PRIVATE_KEY`, `EMAIL_ADDRESS`, `URL_CREDENTIAL`, `US_BANK_NUMBER`, `US_DRIVER_LICENSE`,
+`US_PASSPORT` and `US_SSN`.
+
+**Not detected:** `PERSON`, `LOCATION`, `ORGANIZATION`, `DATE_TIME`, `NRP`, `US_ITIN` and the other
+Presidio types that need an ML engine. This build has no such engine. A request for one of these
+types in `entities` returns `[]`, **not** an error. Do not rely on the service for them.
+
+`/analyze` accepts `ad_hoc_recognizers`. As in Presidio, their regular expressions ignore case, and
+`\w`, `\d`, `\s` and `\b` are Unicode aware. They run on [Go's engine](https://pkg.go.dev/regexp/syntax):
+no look-around, back-references or `[[:alpha:]]` classes. The service rejects an unsupported
+expression with HTTP 400 and the name of the recognizer.
+
+Limits for one request: 20 MB body, 100 recognizers, 100 patterns, 1000 `deny_list` words,
+2000 bytes for one expression or word, and 100,000 matches. `/anonymize` also fails with HTTP 413 when
+the output text is over 20 MB. Over a limit the service returns an error, never a partial result.
+See the **Required** setting above.
+
+At most as many `/analyze` and `/anonymize` requests as `GOMAXPROCS` run at the same time. Others
+wait up to 30 s for a slot, then get HTTP 503. One analysis may take 30 s, then it gets HTTP 503.
 
 ## Privacy
 Your code, traffic, and redacted values **never** leave your machine. The only thing that

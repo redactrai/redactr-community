@@ -78,8 +78,10 @@ func main() {
 		runAllow(os.Args[2:])
 	case "scan":
 		runScan(os.Args[2:])
+	case "serve":
+		runServe(os.Args[2:])
 	default:
-		fmt.Println("usage: redactr [start | run <command> | shell | ca | allow <host> | enable | disable | status | doctor | telemetry on|off|status | scan [--redact --yes] [--include-vendor] <path>]")
+		fmt.Println("usage: redactr [start | run <command> | shell | ca | allow <host> | enable | disable | status | doctor | telemetry on|off|status | scan [--redact --yes] [--include-vendor] <path> | serve [--listen host:port]]")
 	}
 }
 

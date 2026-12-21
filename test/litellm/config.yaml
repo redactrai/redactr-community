@@ -1,0 +1,24 @@
+model_list:
+  - model_name: mock
+    litellm_params:
+      model: openai/mock-model
+      api_base: http://mockllm:8080/v1
+      api_key: dummy # the mock ignores it; no real provider or key
+
+litellm_settings:
+  telemetry: false
+  num_retries: 0
+
+guardrails:
+  - guardrail_name: presidio-pii
+    litellm_params:
+      guardrail: presidio
+      mode: pre_call
+      default_on: true
+      output_parse_pii: true
+      # The default is "both". That also masks the model response after the
+      # restore step, so the client gets placeholders instead of its values.
+      presidio_filter_scope: input
+      presidio_language: en
+# The service address comes from PRESIDIO_ANALYZER_API_BASE and
+# PRESIDIO_ANONYMIZER_API_BASE (set by run.sh).
