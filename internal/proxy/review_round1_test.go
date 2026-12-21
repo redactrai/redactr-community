@@ -187,3 +187,19 @@ func TestReview_FormFreeTextAndJSONAssertion(t *testing.T) {
 		t.Errorf("rewritten: %s", got)
 	}
 }
+
+// Auth values for a tool server go through unchanged.
+func TestReview_McpAuthTokenUnchanged(t *testing.T) {
+	jwt := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+	body := `{"mcp_servers":[{"type":"url","url":"https://mcp.example","authorization_token":"` + jwt + `"}],"messages":[]}`
+	if out := redactBody(t, body); out != body {
+		t.Errorf("auth token rewritten: %s", out)
+	}
+}
+
+func TestReview_LoneWildcardMatchesNothing(t *testing.T) {
+	a := &Allowlist{patterns: []string{"*"}}
+	if a.Match("localhost:8080") {
+		t.Error("a lone * must match nothing")
+	}
+}

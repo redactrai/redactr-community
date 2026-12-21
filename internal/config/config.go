@@ -80,6 +80,9 @@ func EnsureDir() error {
 // readable by the owner only. It is best effort: it never fails the caller,
 // and it skips files that do not exist. It repairs installs made by older versions.
 func Tighten() {
+	if _, err := os.UserHomeDir(); err != nil {
+		return // Dir() would be a relative path
+	}
 	if EnsureDir() != nil {
 		return
 	}

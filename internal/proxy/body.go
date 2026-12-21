@@ -607,7 +607,7 @@ var schemaKeywords = map[string]bool{"$schema": true, "$ref": true, "$id": true,
 // definitions, schemas, identifiers, settings. Opaque members stay unscanned.
 func (r *redactor) credWalk(n *node, key string) {
 	if n.str != nil {
-		if !isOpaque(key) && !schemaKeywords[key] {
+		if !isOpaque(key) && !schemaKeywords[key] && !authKey(key) {
 			r.credentials(n)
 		}
 		return
@@ -628,6 +628,14 @@ func (r *redactor) credWalk(n *node, key string) {
 		}
 		r.credWalk(kid, k)
 	}
+}
+
+// authKey reports a key that carries auth for the provider or for a tool
+// server, for example mcp_servers[].authorization_token. The provider needs
+// the value unchanged, as with the OAuth members.
+func authKey(key string) bool {
+	k := strings.ToLower(key)
+	return oauthMembers[k] || strings.HasPrefix(k, "authorization") || strings.HasSuffix(k, "_token")
 }
 
 // content redacts message content: any string that is not structural.

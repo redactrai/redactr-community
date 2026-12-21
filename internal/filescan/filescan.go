@@ -28,7 +28,9 @@ const maxFileSize = 5 << 20 // 5 MB
 // Classes of paths that a walk does not read. A caller gets them through
 // Options.Skipped, so that nothing is skipped in silence.
 const (
-	ClassGit         = ".git (only config files and hooks are scanned)"
+	ClassGit = ".git (only config files and hooks are scanned)"
+	// ClassGitSkipped is used when the walk may rewrite files: it reads no .git file.
+	ClassGitSkipped  = ".git (not scanned or rewritten)"
 	ClassVendor      = "vendor folder"
 	ClassDeps        = "node_modules or redactr folder"
 	ClassBinary      = "binary file (NUL byte in the first 8000 bytes)"
@@ -122,6 +124,19 @@ func isBinary(head []byte) bool { return utf16BOM(head) == 0 && looksBinary(head
 
 // gitFileScanned reports whether a file inside a .git folder is read: the
 // config files (they can hold a token in a remote URL) and the hooks.
+// gitBulkDir names the folders in a .git folder that hold no config or hook.
+var gitBulkDir = map[string]bool{"objects": true, "refs": true, "logs": true, "lfs": true, "modules": true}
+
+// inGitDir reports whether a path has a .git folder in it.
+func inGitDir(path string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+		if part == gitDir {
+			return true
+		}
+	}
+	return false
+}
+
 func gitFileScanned(path string) bool {
 	base := filepath.Base(path)
 	if base == "config" || base == "config.worktree" {
@@ -237,12 +252,12 @@ func walk(root string, opts Options, scanGit bool, fn func(textFile) error, fail
 		name = real
 	}
 	gitRoot := "" // the .git folder that the walk is in, if any
+	if !scanGit && inGitDir(real) {
+		// The user named a .git folder, or a path inside it, as the root.
+		opts.skipped(ClassGitSkipped, name)
+		return nil
+	}
 	if filepath.Base(real) == gitDir {
-		// The user named a .git folder as the root: the same rules apply.
-		if !scanGit {
-			opts.skipped(ClassGit, name)
-			return nil
-		}
 		opts.skipped(ClassGit, name)
 		gitRoot = real
 	}
@@ -253,7 +268,13 @@ func walk(root string, opts Options, scanGit bool, fn func(textFile) error, fail
 		}
 		if d.IsDir() {
 			if path != real {
+				if gitRoot != "" && path != gitRoot && filepath.Dir(path) == gitRoot && gitBulkDir[d.Name()] {
+					return fs.SkipDir // objects and refs hold nothing that is scanned
+				}
 				if class := skipClass(d.Name(), opts); class != classNone {
+					if d.Name() == gitDir && !scanGit {
+						class = ClassGitSkipped
+					}
 					opts.skipped(class, path)
 					if d.Name() == gitDir && scanGit {
 						gitRoot = path // read its config files and hooks, not its objects

@@ -61,6 +61,9 @@ func hostOnly(hostport string) string {
 func (a *Allowlist) Match(hostport string) bool {
 	host := hostOnly(hostport)
 	for _, p := range a.patterns {
+		if p == "*" {
+			continue // a lone wildcard matches nothing
+		}
 		if i := strings.Index(p, "*"); i > 0 || (i == 0 && !strings.HasPrefix(p, "*.")) {
 			if globHost(p, host) {
 				return true

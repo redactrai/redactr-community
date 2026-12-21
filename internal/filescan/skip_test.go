@@ -122,7 +122,7 @@ func TestRedactTree_gitStillNotRewrittenButReported(t *testing.T) {
 	if b, _ := os.ReadFile(cfg); n != 0 || string(b) != skipSecret {
 		t.Errorf("git config rewritten: n=%d %q", n, b)
 	}
-	if len(sk[filescan.ClassGit]) == 0 {
+	if len(sk[filescan.ClassGitSkipped]) == 0 {
 		t.Errorf(".git skip not reported: %v", sk)
 	}
 }
