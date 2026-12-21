@@ -15,8 +15,8 @@ func TestEnvSecrets(t *testing.T) {
 		"STRIPE_API_KEY=sk_live_abc123def456ghi789",
 		"GITHUB_ACCESS_KEY=ghp_aaaaaaaaaaaaaaaaaaaa",
 		"MY_CLIENT_SECRET=zzzzzzzzzzzz",
-		"PUBLIC_URL=https://example.com", // not a secret — should remain
-		"APP_NAME=redactr",               // not a secret — should remain
+		"PUBLIC_URL=https://example.com",   // not a secret — should remain
+		"APP_NAME=redactr",                  // not a secret — should remain
 	}, "\n")
 
 	out, n, err := s.Redact(env)
@@ -34,5 +34,15 @@ func TestEnvSecrets(t *testing.T) {
 	// Non-secret config should survive.
 	if !strings.Contains(out, "redactr") {
 		t.Errorf("non-secret APP_NAME value was over-redacted:\n%s", out)
+	}
+}
+
+// A passcode is a password: the keyword forms are redacted (prose "passcode is X" is a known limit).
+func TestPasscodeKeyword(t *testing.T) {
+	s := New()
+	for _, in := range []string{"passcode: 482913", "passcode=482913x", "DEVICE_PASSCODE=482913"} {
+		if out, _, _ := s.Redact(in); out == in {
+			t.Errorf("not redacted: %q", in)
+		}
 	}
 }

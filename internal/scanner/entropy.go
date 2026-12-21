@@ -3,6 +3,7 @@ package scanner
 import (
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -136,28 +137,33 @@ var (
 	identifierRe = regexp.MustCompile(`\b[0-9a-f]{40}\b|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
 	// One piece of a path or identifier: a word, camelCase, an acronym or a short number.
 	wordRe = regexp.MustCompile(`^(?:(?:[a-z]+|[A-Z][a-z]{2,}|Id|Of|To|In|On|Is|At|By)(?:[A-Z][a-z]{2,}|Id|Of|To|In|On|Is|At|By|[A-Z]{2,})*(?:[A-Z]?[0-9]{1,2})?|[A-Z]+[0-9]{0,2}|[a-z]{1,3}[0-9]{1,4}|[0-9]{1,6})$`)
+	// Capitalised words joined by - or _ that end in a number, as in Summer-Holiday-Paris-2024.
+	wordChainRe = regexp.MustCompile(`^(?:[A-Z][a-z]+[-_]){2,}[A-Za-z]*[0-9]+$`)
 	// The words inside a piece, split at case changes.
 	letterRunRe = regexp.MustCompile(`[A-Z]?[a-z]+|[A-Z]+`)
 	// A word that names a credential, such as apiKey or accesstoken.
 	secretWordRe = regexp.MustCompile(`(?i)(?:key|token|secret)s?$`)
+	// A word that names a login: what follows it lets its holder in.
+	loginWordRe = regexp.MustCompile(`(?i)^(?:(?:php|j)?sess(?:ion)?(?:id)?s?|cookies?|sid|csrf|xsrf|auth)$`)
 )
 
 // Words that, directly before a hex ID or UUID, show that it is an identifier.
 var identifierWords = map[string]bool{
 	"commit": true, "commits": true, "sha": true, "rev": true, "merge": true, "merged": true,
-	"head": true, "parent": true, "request": true, "trace": true, "session": true,
-	"message": true, "build": true, "id": true,
+	"head": true, "parent": true, "request": true, "trace": true, "message": true, "build": true, "id": true,
 }
 
 const (
-	contextLen    = 40 // bytes on each side of an ID that can name it
+	contextLen    = 40  // bytes on each side of an ID that can name it
+	loginLen      = 200 // bytes before an ID that can name a login
 	maxWordLen    = 30
-	maxConsonants = 6 // "strengths" has five in a row
+	longPiece     = 16 // a piece this long must also read as English
+	maxConsonants = 6  // "strengths" has five in a row
 )
 
 // identifierContext reports whether text[start:end] is named as an identifier:
 // an identifier word stands directly before it, and no key, token or secret is
-// near it on the line. Without that, a hex string or UUID can be an API key.
+// near it on the line, and no session or cookie is named before it. Without that, a hex string or UUID can be an API key.
 func identifierContext(text string, start, end int) bool {
 	before := text[max(start-contextLen, 0):start]
 	before = before[strings.LastIndexByte(before, '\n')+1:]
@@ -168,6 +174,11 @@ func identifierContext(text string, start, end int) bool {
 		if secretWordRe.MatchString(w) {
 			return false
 		}
+	}
+	line := text[max(start-loginLen, 0):start]
+	line = line[strings.LastIndexByte(line, '\n')+1:]
+	if slices.ContainsFunc(letterRunRe.FindAllString(line, -1), loginWordRe.MatchString) {
+		return false
 	}
 	lead := strings.TrimRight(before, " \t\"'`:=#/([{<")
 	if strings.HasSuffix(lead, "HEAD is now at") { // git checkout and reset
@@ -205,6 +216,9 @@ func pronounceable(piece string) bool {
 // word or a named identifier, as in a file path or a function name. Random
 // secrets fail this on at least one piece.
 func looksLikeCode(text string, start, end int) bool {
+	if wordChainRe.MatchString(text[start:end]) {
+		return false // words and a number, joined by - or _: a passphrase
+	}
 	rest := []byte(text[start:end])
 	for _, m := range identifierRe.FindAllStringIndex(text[start:end], -1) {
 		if identifierContext(text, start+m[0], start+m[1]) {
@@ -217,6 +231,37 @@ func looksLikeCode(text string, start, end int) bool {
 		if !wordRe.MatchString(piece) || !pronounceable(piece) {
 			return false
 		}
+		if len(piece) >= longPiece && !englishLike(piece) {
+			return false
+		}
 	}
 	return true
+}
+
+// commonPairs lists, for each letter, the letters that often follow it in
+// English words and code names.
+var commonPairs = [26]string{
+	"bcdgiklmnprstuvy", "abeijlorsuy", "acehikloprstuy", "adegilorsuvy", "abcdefgilmnopqrstvwxy",
+	"aefiloruty", "aeghilnorsuy", "aeiortuy", "abcdefgklmnoprstvxz", "aeou", "aeilnsy", "abcdefikloprstuvy",
+	"abeimnopsuy", "acdefgijklnostuvy", "abcdefgiklmnoprstuvwy", "aehiloprstuy", "u", "abcdefgiklmnorstuvy",
+	"acehiklmnopqstuwy", "acehilmorstuwxy", "abcdefgilmnprstx", "aeiory", "aehiklnors", "aceipty",
+	"aceilmnopst", "aeioyz",
+}
+
+// englishLike reports whether most neighbouring letters of piece are common
+// pairs. About a third of random pairs are.
+func englishLike(piece string) bool {
+	common, pairs := 0, 0
+	for i := 1; i < len(piece); i++ {
+		a, b := piece[i-1]|0x20, piece[i]|0x20
+		boundary := piece[i-1] >= 'a' && piece[i] >= 'A' && piece[i] <= 'Z' // camelCase
+		if a < 'a' || a > 'z' || b < 'a' || b > 'z' || boundary {
+			continue
+		}
+		pairs++
+		if strings.IndexByte(commonPairs[a-'a'], b) >= 0 {
+			common++
+		}
+	}
+	return common*3 >= pairs*2
 }

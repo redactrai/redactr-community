@@ -36,6 +36,10 @@ func path() string { return filepath.Join(Dir(), "config.json") }
 // AllowPath is the user allowlist file (extra MITM hosts).
 func AllowPath() string { return filepath.Join(Dir(), "allow.txt") }
 
+// CAPath and CAKeyPath are redactr's own CA certificate and private key files.
+func CAPath() string    { return filepath.Join(Dir(), "ca.pem") }
+func CAKeyPath() string { return filepath.Join(Dir(), "ca.key") }
+
 // ProxyStatePath stores the snapshot of prior system-proxy settings (for revert).
 func ProxyStatePath() string { return filepath.Join(Dir(), "proxy-state.json") }
 

@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -24,7 +25,6 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/redactrai/redactr-community/internal/certgen"
 	"github.com/redactrai/redactr-community/internal/config"
-	"github.com/redactrai/redactr-community/internal/scanner"
 )
 
 // Proxy is an HTTPS MITM proxy that intercepts requests, redacts user content, and forwards the sanitised request to the upstream host.
@@ -40,10 +40,10 @@ type Proxy struct {
 // bodyHandler finds secrets in request content and exposes a pure handleBody
 // method that can be tested independently of the HTTP/TLS stack.
 type bodyHandler struct {
-	find func(string) []scanner.Span
+	find Finder
 }
 
-func newBodyHandler(find func(string) []scanner.Span) *bodyHandler {
+func newBodyHandler(find Finder) *bodyHandler {
 	return &bodyHandler{find: find}
 }
 
@@ -55,7 +55,18 @@ func (h *bodyHandler) handleBody(body []byte) ([]byte, int, error) {
 		return body, 0, nil
 	}
 	r := &redactor{find: h.find}
-	out, err := r.rewrite(body, func(n *node, _ string) { r.request(n) })
+	out, err := r.rewrite(body, func(n *node) {
+		if n.object {
+			r.request(n, true)
+			return
+		}
+		// No known shape: inspect all of it, a number by its text.
+		if n.str == nil && body[n.start] != '[' {
+			raw := string(body[n.start:n.end])
+			n.str = &raw
+		}
+		r.data(n, "", false)
+	})
 	if err != nil {
 		return body, 0, err
 	}
@@ -81,11 +92,11 @@ func (h *bodyHandler) inspect(header http.Header, body []byte) ([]byte, int, err
 	return out, n, nil
 }
 
-// refuse is the answer in strict mode to a request that cannot be inspected.
-func refuse(req *http.Request, reason error) *http.Response {
+// refuse is the answer to a request that is not forwarded; why says who blocked it.
+func refuse(req *http.Request, why string, reason error) *http.Response {
 	body, _ := json.Marshal(map[string]any{"error": map[string]string{ // strings always encode
 		"type":    "redactr_blocked",
-		"message": "redactr strict mode blocked this request: " + reason.Error(),
+		"message": why + " blocked this request: " + reason.Error(),
 	}})
 	return goproxy.NewResponse(req, "application/json", http.StatusForbidden, string(body))
 }
@@ -124,18 +135,23 @@ func decode(body []byte, encoding string) ([]byte, error) {
 	return out, err
 }
 
-// New creates a Proxy that uses ca for MITM TLS and the supplied redact
-// function to sanitise request bodies.
+// New creates a Proxy that uses ca for MITM TLS and find to sanitise request
+// bodies.
 //
 // onRedact, if non-nil, is called after each request with the upstream host and
 // the number of redactions applied (may be 0 for clean requests).
-func New(ca *certgen.CA, find func(string) []scanner.Span, onRedact func(host string, n int)) (*Proxy, error) {
+func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy, error) {
 	gp := goproxy.NewProxyHttpServer()
 	gp.Verbose = false
 	// Silence goproxy's own logger. Otherwise transport warnings (e.g. a client
 	// closing mid-response -> "broken pipe") print to stderr and corrupt the TUI
 	// of a tool launched via run/shell that shares this terminal.
 	gp.Logger = log.New(io.Discard, "", 0)
+
+	// goproxy's default disables certificate verification. Tr serves requests
+	// and websocket upgrades, and ConnectDial reads this same config to reach
+	// an https:// HTTPS_PROXY.
+	gp.Tr.TLSClientConfig = upstreamTLSConfig()
 
 	// Build a tls.Certificate from our CA so goproxy can sign leaf certs.
 	tlsCert, err := buildTLSCert(ca)
@@ -148,7 +164,9 @@ func New(ca *certgen.CA, find func(string) []scanner.Span, onRedact func(host st
 	// per-instance CA. This is a known limitation of the library.
 	goproxy.GoproxyCa = tlsCert
 
-	gp.NonproxyHandler = http.HandlerFunc(identityHandler)
+	// Strict mode refuses what cannot be inspected instead of passing it on.
+	strict := StrictEnv()
+	gp.NonproxyHandler = identityHandler(strict)
 
 	bh := newBodyHandler(find)
 
@@ -168,14 +186,22 @@ func New(ca *certgen.CA, find func(string) []scanner.Span, onRedact func(host st
 		return goproxy.OkConnect, host // plain tunnel — no decryption
 	})
 
-	// Strict mode refuses what cannot be inspected instead of passing it on.
-	strict := os.Getenv("REDACTR_STRICT") == "1"
-
-	// For every intercepted request: read body → redact → rewrite if needed.
 	gp.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
+		ctx.RoundTripper = goproxy.RoundTripperFunc(roundTrip)
+		return req, nil
+	})
+
+	// For every request to an allow-listed host: read body → redact → rewrite if
+	// needed. Plain HTTP to other hosts (a LAN gateway) has its JSON bodies
+	// redacted too; what cannot be inspected passes, and strict mode ignores it.
+	gp.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
+		// The URL names where the request goes; inside a tunnel the client also
+		// sets Host, which must not be able to switch inspection off.
+		listed := allow.Match(req.URL.Host) || allow.Match(req.Host)
 		var body []byte
 		var readErr error
-		if req.Body != nil {
+		hasBody := req.Body != nil
+		if hasBody {
 			body, readErr = io.ReadAll(req.Body)
 			req.Body.Close()
 		}
@@ -185,42 +211,50 @@ func New(ca *certgen.CA, find func(string) []scanner.Span, onRedact func(host st
 		newBody, n, status := body, 0, statusClean
 		var skipped error // why the request was not inspected
 		websocket := strings.Contains(strings.ToLower(req.Header.Get("Upgrade")), "websocket")
+		// Part of a body must never reach the upstream as the whole of it: a
+		// chunked request has no length that would give it away.
+		if readErr != nil {
+			ctx.UserData = statusBlocked
+			return req, refuse(req, "redactr", fmt.Errorf("cannot read body: %w", readErr))
+		}
 		switch {
 		case websocket:
 			skipped = errors.New("websocket frames are not inspected")
-		case readErr != nil:
-			skipped = fmt.Errorf("cannot read body: %w", readErr)
 		default:
 			newBody, n, skipped = bh.inspect(req.Header, body)
 		}
 		if skipped != nil {
+			if !listed { // not ours to judge: forward what we could not inspect
+				if hasBody {
+					req.Body = io.NopCloser(bytes.NewReader(body))
+				}
+				return req, nil
+			}
 			status = statusPassthrough
-			// A websocket upgrade is a GET; any other GET is never refused.
-			if strict && (websocket || req.Method != http.MethodGet) {
+			// A websocket upgrade is a GET; only a GET without a body passes.
+			if strict && listed && (websocket || req.Method != http.MethodGet || len(body) > 0) {
 				ctx.UserData = statusBlocked
-				return req, refuse(req, skipped)
+				return req, refuse(req, "redactr strict mode", skipped)
 			}
 		} else if n > 0 {
 			status = statusFull
 			req.Header.Del("Content-Encoding") // the rewritten body is plain
 		}
 
-		if req.Body != nil {
-			req.Body = io.NopCloser(bytes.NewReader(newBody))
-			if readErr == nil { // a partial body keeps its length, so sending it fails
-				req.ContentLength = int64(len(newBody))
-			}
-		}
 		ctx.UserData = status
-
-		if onRedact != nil && req.Body != nil && readErr == nil {
+		if !hasBody {
+			return req, nil
+		}
+		req.Body = io.NopCloser(bytes.NewReader(newBody))
+		req.ContentLength = int64(len(newBody))
+		if onRedact != nil {
 			onRedact(req.Host, n)
 		}
 
 		return req, nil
 	})
 
-	// Stamp X-Redactr-Status on every response.
+	// Stamp X-Redactr-Status on every response to a forwarded request.
 	gp.OnResponse().DoFunc(func(resp *http.Response, ctx *goproxy.ProxyCtx) *http.Response {
 		if resp != nil {
 			if status, ok := ctx.UserData.(string); ok {
@@ -280,6 +314,83 @@ const (
 	statusPassthrough = "passthrough"
 	statusBlocked     = "blocked"
 )
+
+// caFileVars name PEM files whose roots are trusted in addition to the system
+// roots. Go reads SSL_CERT_FILE itself only on some Unix systems, and
+// NODE_EXTRA_CA_CERTS never, so both are added here.
+var caFileVars = []string{"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"}
+
+// systemCertPool is a variable so that a test can make it fail.
+var systemCertPool = x509.SystemCertPool
+
+// upstreamTLSConfig verifies servers against the system roots plus the files
+// named by caFileVars. It warns about a named file that adds no certificate.
+func upstreamTLSConfig() *tls.Config {
+	// redactr run and shell point these variables at redactr's own CA. A proxy
+	// started in such an environment must not trust only that CA. Go reads
+	// SSL_CERT_FILE for its system roots on Linux and caches them on first use,
+	// so unset the variable before anything loads the system pool.
+	if isOwnCA(os.Getenv("SSL_CERT_FILE")) {
+		os.Unsetenv("SSL_CERT_FILE")
+	}
+	var roots *x509.CertPool // nil means the system roots
+	for _, name := range caFileVars {
+		file := os.Getenv(name)
+		if file == "" || isOwnCA(file) { // redactr's own CA is no extra root
+			continue
+		}
+		if roots == nil {
+			var err error
+			if roots, err = systemCertPool(); err != nil {
+				// An empty pool would trust only the extra CA. Keep Go's
+				// default verification (roots stays nil) and add no extra CA.
+				fmt.Fprintf(os.Stderr, "redactr: warning: system certificates unavailable (%v); %s file %s not added\n", err, name, file)
+				break
+			}
+		}
+		if !loadCAFile(roots, file) {
+			// Printed at startup, before any tool shares the terminal.
+			fmt.Fprintf(os.Stderr, "redactr: warning: no CA certificate read from %s file %s\n", name, file)
+		}
+	}
+	return &tls.Config{RootCAs: roots}
+}
+
+// isOwnCA reports whether file is redactr's own CA certificate file.
+func isOwnCA(file string) bool {
+	if file == "" {
+		return false
+	}
+	a, err1 := filepath.Abs(file)
+	b, err2 := filepath.Abs(config.CAPath())
+	return err1 == nil && err2 == nil && a == b
+}
+
+// loadCAFile adds the PEM certificates in the file to pool. It returns false
+// when the file is unreadable or holds no certificate.
+func loadCAFile(pool *x509.CertPool, path string) bool {
+	b, err := os.ReadFile(path)
+	return err == nil && pool.AppendCertsFromPEM(b)
+}
+
+// roundTrip sends an intercepted request upstream. goproxy closes the client
+// connection without a reply on an error, so a certificate failure becomes a 502
+// that names the cause. The message must not include anything from the request:
+// use only the certificate error, never err itself, which can hold the URL.
+func roundTrip(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Response, error) {
+	resp, err := ctx.Proxy.Tr.RoundTrip(req)
+	var certErr *tls.CertificateVerificationError
+	if !errors.As(err, &certErr) {
+		return resp, err
+	}
+	msg := fmt.Sprintf("redactr: cannot verify the TLS certificate of the upstream server or proxy: %v\n"+
+		"If your network uses its own root CA, set SSL_CERT_FILE or NODE_EXTRA_CA_CERTS "+
+		"to its PEM file and restart redactr.\n", certErr.Err)
+	ctx.UserData = nil // nothing was sent: no X-Redactr-Status
+	resp = goproxy.NewResponse(req, goproxy.ContentTypeText, http.StatusBadGateway, msg)
+	resp.TransferEncoding = nil
+	return resp, nil
+}
 
 // buildTLSCert converts our certgen.CA into a tls.Certificate that goproxy
 // can use to sign leaf certificates on-the-fly.

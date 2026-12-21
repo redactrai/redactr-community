@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/redactrai/redactr-community/internal/certgen"
+	"github.com/redactrai/redactr-community/internal/config"
 	"github.com/redactrai/redactr-community/internal/proxy"
 	"github.com/redactrai/redactr-community/internal/scanner"
 )
@@ -23,19 +25,33 @@ import (
 func startProxy(t *testing.T) *url.URL {
 	t.Helper()
 
-	tmp := t.TempDir()
+	proxyURL, _ := startProxyIn(t, t.TempDir(), "127.0.0.1\n")
+	return proxyURL
+}
+
+// startProxyIn is startProxy with a caller-supplied home dir and allow.txt
+// content; it also returns the CA that signs the intercepted connections.
+func startProxyIn(t *testing.T, tmp, allow string) (*url.URL, *certgen.CA) {
+	t.Helper()
+
 	// Redirect HOME so proxy's config/allowlist load from the temp dir, not the
 	// real $HOME. This avoids interference with user's ~/.redactr files.
 	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp) // os.UserHomeDir on Windows
+	// The caller names the hosts to treat as providers.
+	if err := os.MkdirAll(config.Dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.AllowPath(), []byte(allow), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	ca, err := certgen.LoadOrCreateCA(tmp+"/ca.pem", tmp+"/ca.key")
 	if err != nil {
 		t.Fatalf("LoadOrCreateCA: %v", err)
 	}
 
-	sc := scanner.New()
-	find := sc.Spans
-	p, err := proxy.New(ca, find, nil)
+	p, err := proxy.New(ca, scanner.New(), nil)
 	if err != nil {
 		t.Fatalf("proxy.New: %v", err)
 	}
@@ -50,7 +66,7 @@ func startProxy(t *testing.T) *url.URL {
 	if err != nil {
 		t.Fatalf("parse proxy addr %q: %v", addr, err)
 	}
-	return proxyURL
+	return proxyURL, ca
 }
 
 // TestE2E_RedactsThroughProxy proves that all four secret families are stripped

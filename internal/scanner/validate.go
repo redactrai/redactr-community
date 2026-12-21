@@ -2,9 +2,12 @@ package scanner
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
-	"unicode"
 )
+
+// A slot or variable that code fills in: %s, {name}, $NAME, ${...} or $(...).
+var slotRe = regexp.MustCompile(`^(?:%[a-z]|\{[\w.]*\}|\$[A-Z_][A-Z0-9_]*|\$[{(].*)$`)
 
 // secretValue rejects values that are clearly not secrets: our own
 // placeholders, variable references and literals.
@@ -23,16 +26,22 @@ var (
 	keyNameRe  = regexp.MustCompile(`^\w+`)
 	camelRe    = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 	countKeyRe = regexp.MustCompile(`tokens$|token_?count$|_(?:limit|size|len|length|count|ttl)$`)
+	// An absolute, home or relative directory, as a shell's PWD holds.
+	directoryRe = regexp.MustCompile(`^(?:/[a-z]+|(?:~|\.{1,2}|[A-Za-z]:)?(?:[/\\][\w.\- ]*){2,})$`)
 )
 
 // notSecret reports an assignment whose key says the value is no secret:
-// a number for a count (max_tokens: 128000) or a word for a type
-// (token_type: Bearer_token).
+// a number for a count (max_tokens: 128000), a word for a type
+// (token_type: Bearer_token) and a directory for pwd.
 func notSecret(key, v string) bool {
 	name := strings.ToLower(camelRe.ReplaceAllString(keyNameRe.FindString(key), "${1}_${2}"))
 	v = strings.TrimRight(v, ",;.)}")
 	if strings.HasSuffix(name, "_type") {
 		return !strings.ContainsAny(v, "0123456789+/=")
+	}
+	switch name {
+	case "pwd", "oldpwd", "cwd_pwd":
+		return directoryRe.MatchString(v)
 	}
 	return countKeyRe.MatchString(name) && strings.Trim(v, "0123456789,") == ""
 }
@@ -42,32 +51,39 @@ func trimQuote(v string) int { return len(strings.TrimRight(v, "\"'`")) }
 
 // urlPassword rejects "5173/@vite/client" and "8080?from=@a": digits then "/",
 // "?" or "#" are a port and a path or query that contains "@", not a password.
+// The same holds for digits then a delimiter that ends a URL in text or code.
+// A slot or variable before the first "/", "?" or "#" is a port in a template.
 func urlPassword(v string) int {
-	if rest := strings.TrimLeft(v, "0123456789"); len(rest) < len(v) && rest != "" && strings.IndexByte("/?#", rest[0]) >= 0 {
+	head := strings.TrimSuffix(v, "@")
+	if i := strings.IndexAny(head, "/?#"); i >= 0 {
+		head = head[:i]
+	}
+	// "***" is a password that a program already masked.
+	if slotRe.MatchString(head) || strings.Trim(v, "*@") == "" {
+		return 0
+	}
+	if rest := strings.TrimLeft(v, "0123456789"); len(rest) < len(v) && rest != "" && portThenDelimiter(v[:len(v)-len(rest)], rest) {
 		return 0
 	}
 	return len(v)
 }
 
-// spokenPassword accepts "password is X" only when X does not look like a word.
-func spokenPassword(v string) int {
-	v = strings.TrimRight(v, ".!?)")
-	if len(v) < 4 || strings.HasPrefix(v, "[REDACTED-") {
-		return 0
+// portThenDelimiter reports digits then rest that read as a port and what ends
+// or follows it in a URL. After "/", "?" or "#" anything goes. After another
+// delimiter the digits must be a valid port, and the text after the delimiter
+// must be a further delimiter or a path, not a word: "2024,secret" is a password.
+func portThenDelimiter(digits, rest string) bool {
+	if strings.IndexByte("/?#", rest[0]) >= 0 {
+		return true
 	}
-	for i, r := range v {
-		if !unicode.IsLetter(r) || (i > 0 && unicode.IsUpper(r)) {
-			return len(v)
-		}
+	if strings.IndexByte("'`,;|)<>]}", rest[0]) < 0 || len(digits) > 5 {
+		return false
 	}
-	return 0
-}
-
-func hasDigit(v string) int {
-	if strings.ContainsAny(v, "0123456789") {
-		return len(v)
+	if port, _ := strconv.Atoi(digits); port > 65535 {
+		return false
 	}
-	return 0
+	follow := strings.TrimSuffix(rest[1:], "@")
+	return follow == "" || strings.IndexByte("'\"`,;|)<>]}/ ", follow[0]) >= 0 || strings.Contains(follow, "://")
 }
 
 // groupedIBAN returns the length of the longest run of leading groups that

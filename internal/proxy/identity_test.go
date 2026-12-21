@@ -36,3 +36,14 @@ func TestE2E_UninspectedIsNotClean(t *testing.T) {
 		t.Errorf("status = %q, want passthrough", got)
 	}
 }
+
+// The proxy process decides strict mode, so its identity answer must say it.
+func TestProbe_reportsMode(t *testing.T) {
+	for env, want := range map[string]bool{"": false, "1": true} {
+		t.Setenv("REDACTR_STRICT", env)
+		u := startProxy(t)
+		if found, strict := proxy.Probe(u.Host); !found || strict != want {
+			t.Errorf("REDACTR_STRICT=%q: found %v, strict %v", env, found, strict)
+		}
+	}
+}

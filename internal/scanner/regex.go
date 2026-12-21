@@ -13,12 +13,9 @@ type PatternDef struct {
 	// Accept, if set, returns how many leading bytes of the match are sensitive
 	// (0 rejects the match). Go's regexp has no lookahead, so checks live here.
 	Accept func(string) int
-	// Skip, if set, rejects a match by the text before the value (the key name).
-	Skip func(key, value string) bool
 }
 
-// A named group "v" in a pattern limits the finding to the secret value, so the
-// key name and the surrounding quotes survive redaction.
+// A named group "v" in a pattern limits the finding to the secret value.
 const valueGroup = "v"
 
 // compiledPattern is a PatternDef with its regexp pre-compiled.
@@ -27,7 +24,6 @@ type compiledPattern struct {
 	re     *regexp.Regexp
 	group  int
 	accept func(string) int
-	skip   func(key, value string) bool
 }
 
 // RegexScanner detects sensitive data using regex patterns and a heuristic Shannon-entropy
@@ -44,11 +40,7 @@ func New() *RegexScanner {
 	for _, p := range defs {
 		// A rule that does not compile must fail loudly, never silently vanish.
 		re := regexp.MustCompile(p.Pattern)
-		group := re.SubexpIndex(valueGroup)
-		if group < 0 {
-			group = 0
-		}
-		compiled = append(compiled, compiledPattern{name: p.Name, re: re, group: group, accept: p.Accept, skip: p.Skip})
+		compiled = append(compiled, compiledPattern{name: p.Name, re: re, group: max(re.SubexpIndex(valueGroup), 0), accept: p.Accept})
 	}
 	return &RegexScanner{patterns: compiled}
 }
@@ -62,6 +54,13 @@ const (
 	// its line, or "return x" would count as one.
 	keyDataLine = `(?:\r?\n[ \t]*)+(?:[A-Za-z0-9+/=]{32,}|[A-Za-z0-9+/=]+(?:[ \t]*\r?$|["'` + "`" + `]))|(?:(?:\\r)?\\n)+[A-Za-z0-9+/=]+`
 )
+
+// What cannot be in a URL user name: the parts of a URL, and the delimiters
+// around one in text and code.
+const urlUserStop = `\s/:@"?#'(),<>\[\]` + "`"
+
+// A URL password. It never holds "://", so it cannot reach into a later URL.
+const urlPass = `(?:[^\s":]|:+(?:/:+)*(?:[^\s":/]|/[^\s":/]))*(?::+(?:/:+)*/?)?`
 
 // DefaultPatterns returns the ~30 built-in regex pattern definitions.
 func DefaultPatterns() []PatternDef {
@@ -82,7 +81,7 @@ func DefaultPatterns() []PatternDef {
 		{Name: "PHONE", Pattern: `\b00\d{2,4}[\s.\-]\d{2,5}[\s\-.]?\d{3,5}[\s\-.]?\d{0,5}\b`},
 
 		{Name: "AWS-ACCESS-KEY", Pattern: `AKIA[0-9A-Z]{16}`},
-		{Name: "AWS-SECRET-KEY", Pattern: `(?i)aws_secret_access_key["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=]{40})`},
+		{Name: "AWS-SECRET-KEY", Pattern: `(?i)aws_secret_access_key\s*[=:]\s*[A-Za-z0-9/+=]{40}`},
 		{Name: "GCP-API-KEY", Pattern: `AIza[0-9A-Za-z\-_]{35}`},
 		// Any key type, BEGIN to END.
 		{Name: "PRIVATE-KEY", Pattern: `(?s)` + keyHeader + `.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`},
@@ -90,17 +89,17 @@ func DefaultPatterns() []PatternDef {
 		// belong to it, so code that merely quotes the header keeps its text.
 		{Name: "PRIVATE-KEY", Pattern: `(?m)` + keyHeader + `(?:` + keyMetaLine + `)*(?:(?:` + keyDataLine + `)(?:` + keyMetaLine + `)*)+`, Accept: trimQuote},
 		{Name: "JWT", Pattern: `eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_\-]+`},
-		{Name: "CONNECTION-STRING", Pattern: `(?i)(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|rediss?|amqps?)://(?:[^\s"]*@)?[^\s"<>]+`},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^\s/:@"?#]+:(?P<v>[^\s"]+)@`, Accept: urlPassword},
-		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^\s/:@"?#]{12,})@`},
+		{Name: "CONNECTION-STRING", Pattern: `(?i)(mongodb|postgres|mysql|redis|amqp):\/\/[^\s]+`},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://[^` + urlUserStop + `]+:(?P<v>` + urlPass + `)@`, Accept: urlPassword},
+		{Name: "URL-CREDENTIAL", Pattern: `(?i)https?://(?P<v>[^` + urlUserStop + `]{12,})@`},
 		{Name: "URL-CREDENTIAL", Pattern: `(?i)[?&](?:access_token|refresh_token|token|api_?key|client_secret|secret|password|sig|signature)=(?P<v>[^&\s"'#]{8,})`},
-		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:secret|token|api_key|apikey)["']?\s*[=:]\s*["']?(?P<v>[A-Za-z0-9/+=\-_]{8,})`, Accept: secretValue},
-		{Name: "GENERIC-SECRET", Pattern: `(?i)(?:password|passwd|pwd|_pass\b)["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{4,})`, Accept: secretValue},
+		{Name: "GENERIC-SECRET", Pattern: `(?i)(password|passcode|secret|token|api_key|apikey)\s*[=:]\s*['"]?[A-Za-z0-9/+=\-_]{8,}['"]?`},
+		{Name: "GENERIC-SECRET", Pattern: `(?i)(password|passwd|pwd|passcode)\s*[=:]\s*['"]?[^\s'"]{4,}['"]?`},
 		// .env-style assignments where the KEY name signals a secret, including
 		// prefixes/suffixes (DATABASE_PASSWORD, STRIPE_API_KEY, *_ACCESS_KEY,
 		// CLIENT_SECRET, *_TOKEN). Redacts the whole KEY=value so the AI never
 		// sees the value when a tool reads your .env/credentials files.
-		{Name: "ENV-SECRET", Pattern: `(?i)\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|credential)s?\w*["']?\s*[=:]\s*["']?(?P<v>[^\s'"]{6,})`, Accept: secretValue, Skip: notSecret},
+		{Name: "ENV-SECRET", Pattern: `(?i)\b\w*(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|passphrase|password|passwd|passcode|credential)s?\w*\s*[=:]\s*['"]?[^\s'"]{6,}['"]?`},
 		{Name: "IP-ADDRESS", Pattern: `\b(?:\d{1,3}\.){3}\d{1,3}\b`},
 		// IPv6: full form only (8 groups) — shortened forms match random hex
 		{Name: "IPV6-ADDRESS", Pattern: `\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){7}\b`},
@@ -128,9 +127,6 @@ func DefaultPatterns() []PatternDef {
 		// Credit card without separators: 13-19 digits (Visa starts 4, MC starts 5, Amex 34/37)
 		{Name: "CREDIT-CARD", Pattern: `\b(?:4\d{12}(?:\d{3})?|5[1-5]\d{14}|3[47]\d{13}|6(?:011|5\d{2})\d{12})\b`},
 
-		// Password: require non-common-word value after keyword
-		{Name: "PASSWORD", Pattern: `(?i)\b(?:password|passwd|pwd|passcode|wachtwoord)\s+(?:is|was)\s+["']?(?P<v>[^\s,;"']{4,40})`, Accept: spokenPassword},
-
 		// Credit card expiration dates
 		{Name: "CC-EXPIRY", Pattern: `\b(?:0[1-9]|1[0-2])\/(?:2[0-9]|3[0-9])\b`},
 
@@ -139,25 +135,16 @@ func DefaultPatterns() []PatternDef {
 
 		// Insurance/health plan numbers with keyword context
 		{Name: "INSURANCE-ID", Pattern: `(?i)(?:insurance|policy|health\s*plan|member)\s*(?:no|number|id|#|:)\s*[A-Z]{0,3}\d{6,12}\b`},
-
-		// Student/registration IDs with keyword context — require at least one digit in the value
-		{Name: "REGISTRATION-ID", Pattern: `(?i)\b(?:student|registration|reg|enrollment)\s*(?:no|number|id|#|:)\s*[:#]?\s*(?P<v>[A-Z0-9\-]{5,15})\b`, Accept: hasDigit},
 	}
 }
 
-// Scan detects all sensitive findings in text and returns a ScanResult.
-// It runs all regex patterns first, then appends entropy findings that do not
-// overlap any regex finding (byte ranges [Start,End) intersect).
-func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
+// match runs the regex rules over text.
+func (s *RegexScanner) match(text string) []Finding {
 	var findings []Finding
-
 	for _, p := range s.patterns {
 		for _, idx := range p.re.FindAllStringSubmatchIndex(text, -1) {
 			m := [2]int{idx[2*p.group], idx[2*p.group+1]}
 			if m[0] < 0 {
-				continue
-			}
-			if p.skip != nil && p.skip(text[idx[0]:m[0]], text[m[0]:m[1]]) {
 				continue
 			}
 			if p.accept != nil {
@@ -176,10 +163,21 @@ func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
 			})
 		}
 	}
+	return findings
+}
+
+// Labels of the catch-all rules.
+var generic = map[string]bool{"ENV-SECRET": true, "GENERIC-SECRET": true}
+
+// Scan detects all sensitive findings in text and returns a ScanResult.
+// It runs all regex patterns first, then appends entropy findings that do not
+// overlap any regex finding (byte ranges [Start,End) intersect).
+func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
+	findings := s.match(text)
 
 	// Append entropy findings that do not overlap any regex finding. Entropy
 	// tokens never overlap each other, so only the regex findings count.
-	regexSpans := indexIntervals(findings, func(Finding) bool { return true })
+	regexSpans := indexIntervals(findings)
 	for _, ef := range entropyFindings(text) {
 		if regexSpans.maxEnd(ef.End-1) <= ef.Start {
 			findings = append(findings, ef)
@@ -189,8 +187,7 @@ func (s *RegexScanner) Scan(text string) (*ScanResult, error) {
 	// A catch-all finding is dropped only when a specific one covers all of it,
 	// so e.g. AWS_ACCESS_KEY_ID=AKIA... keeps the precise AWS-ACCESS-KEY label.
 	// A wider catch-all stays: dropping it would leak the rest of the value.
-	generic := map[string]bool{"ENV-SECRET": true, "GENERIC-SECRET": true}
-	specific := indexIntervals(findings, func(f Finding) bool { return !generic[f.Label] })
+	specific := indexIntervals(slices.DeleteFunc(slices.Clone(findings), func(f Finding) bool { return generic[f.Label] }))
 	var kept []Finding
 	for _, fd := range findings {
 		if generic[fd.Label] && specific.maxEnd(fd.Start) >= fd.End {
@@ -209,12 +206,10 @@ type intervals struct {
 	ends   []int // ends[i] is the largest End among starts[0..i]
 }
 
-func indexIntervals(findings []Finding, use func(Finding) bool) intervals {
-	var sel [][2]int
-	for _, f := range findings {
-		if use(f) {
-			sel = append(sel, [2]int{f.Start, f.End})
-		}
+func indexIntervals(findings []Finding) intervals {
+	sel := make([][2]int, len(findings))
+	for i, f := range findings {
+		sel[i] = [2]int{f.Start, f.End}
 	}
 	slices.SortFunc(sel, func(a, b [2]int) int { return a[0] - b[0] })
 	iv := intervals{starts: make([]int, len(sel)), ends: make([]int, len(sel))}

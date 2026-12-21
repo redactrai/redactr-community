@@ -23,8 +23,8 @@ func TestHandleBody_ProviderReferencesUnchanged(t *testing.T) {
 	const c = "keep.user@example.org"
 	body := `{"input":[{"type":"code_interpreter_call","container_id":"` + c + `"},
 		{"type":"mcp_approval_response","approval_request_id":"` + c + `","approve":true},
-		{"type":"image_generation_call","id":"a","result":"` + c + `"},
-		{"role":"user","content":[{"type":"tool_reference","tool_name":"` + c + `"},{"type":"input_file","file_url":"` + c + `"}]}]}`
+		{"type":"image_generation_call","id":"a","result":"` + payload + `"},
+		{"role":"user","content":[{"type":"tool_reference","tool_name":"` + c + `"},{"type":"input_file","file_url":"https://host.example/a.pdf"}]}]}`
 	if out := redactBody(t, body); out != body {
 		t.Errorf("reference was rewritten:\n%s", out)
 	}
@@ -33,6 +33,8 @@ func TestHandleBody_ProviderReferencesUnchanged(t *testing.T) {
 func TestHandleBody_MoreContentFields(t *testing.T) {
 	for name, body := range map[string]string{
 		"prediction":   `{"prediction":{"type":"content","content":"@@"}}`,
+		"count tokens": `{"generateContentRequest":{"model":"m","contents":[{"parts":[{"text":"@@"}]}],"systemInstruction":{"parts":[{"text":"@@"}]}}}`,
+		"count snake":  `{"generate_content_request":{"contents":[{"parts":[{"text":"@@"}]}]}}`,
 		"suffix":       `{"prompt":"a","suffix":"@@"}`,
 		"embed":        `{"model":"m","content":{"parts":[{"text":"@@"}]}}`,
 		"batch embed":  `{"requests":[{"model":"m","content":{"parts":[{"text":"@@"}]}}]}`,
@@ -64,7 +66,7 @@ func TestHandleBody_FormatDoesNotHideData(t *testing.T) {
 	if strings.Contains(out, canary) {
 		t.Errorf("leaked: %s", out)
 	}
-	audio := `{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"format":"wav","data":"keep.user@example.org"}}]}]}`
+	audio := `{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"format":"wav","data":"` + payload + `"}}]}]}`
 	if out := redactBody(t, audio); out != audio {
 		t.Errorf("audio was rewritten: %s", out)
 	}
