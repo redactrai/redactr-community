@@ -24,6 +24,14 @@ so on) matches it.
 - A URL password that starts with a format slot or variable, or that is only `*`.
 - A URL password that starts with digits then `/`, `?` or `#`, such as `https://deploy:7#Gx9kQ2@host.com`: the digits read as a port, so the first characters of the password leak.
 
+## Not inspected
+
+- A request signed with AWS Signature V4 (an `Authorization: AWS4-HMAC-SHA256`
+  header or an `X-Amz-Signature` query parameter), such as a Bedrock call with
+  AWS credentials. The signature covers the body, so a redaction would make AWS
+  refuse the request. The body passes unchanged with `X-Redactr-Status: passthrough`;
+  in strict mode the request is refused.
+
 ## Redacted although it is not a secret
 
 `redactr scan --redact` rewrites these, so review the diff afterwards.

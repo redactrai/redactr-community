@@ -211,9 +211,13 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 			ctx.UserData = statusBlocked
 			return req, refuse(req, "redactr", fmt.Errorf("cannot read body: %w", readErr))
 		}
+		signed := sigV4Signed(req)
 		switch {
 		case websocket:
 			skipped = errors.New("websocket frames are not inspected")
+		case signed:
+			// The signature covers the body hash: a redaction would give a 403.
+			skipped = errors.New("SigV4-signed request: not changed")
 		default:
 			if listed {
 				newBody, n, skipped = bh.inspect(req.Header, body)
@@ -242,7 +246,7 @@ func New(ca *certgen.CA, find Finder, onRedact func(host string, n int)) (*Proxy
 		// The URL and the headers are scanned for every request to a listed
 		// host, also when the body could not be read.
 		meta := 0
-		if listed {
+		if listed && !signed { // the signature covers the path and the query too
 			meta = bh.scanRequestMeta(req)
 			if meta > 0 && status == statusClean {
 				status = statusFull
@@ -316,6 +320,21 @@ func (p *Proxy) Addr() string {
 		return ""
 	}
 	return p.listener.Addr().String()
+}
+
+// sigV4Signed reports an AWS Signature V4 request, in a header or in the query.
+func sigV4Signed(req *http.Request) bool {
+	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(req.Header.Get("Authorization"))), "AWS4-HMAC-SHA256") {
+		return true
+	}
+	if req.URL != nil {
+		for k := range req.URL.Query() {
+			if strings.EqualFold(k, "X-Amz-Signature") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Status constants placed on ctx.UserData and echoed in X-Redactr-Status.
