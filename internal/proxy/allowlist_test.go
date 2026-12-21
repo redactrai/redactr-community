@@ -114,3 +114,24 @@ func TestAllowlistExemptsGlob(t *testing.T) {
 		}
 	}
 }
+
+// NO_PROXY suffix semantics: a region domain covers the Bedrock host in it.
+func TestAllowlistExemptsRegionDomain(t *testing.T) {
+	a := NewAllowlist(DefaultAllowHosts)
+	for e, want := range map[string]bool{
+		"us-east-1.amazonaws.com":                 true,
+		"eu-central-1.amazonaws.com":              true,
+		"s3.amazonaws.com":                        false,
+		"amazonaws.com":                           true,
+		"googleapis.com":                          true,
+		"bedrock-runtime.us-east-1.amazonaws.com": true,
+		"us-central1-aiplatform.googleapis.com":   true,
+		"eastus.openai.azure.com":                 true,
+		"azure.com":                               true,
+		"s3.us-east-1.amazonaws.com":              false,
+	} {
+		if got := a.Exempts(e); got != want {
+			t.Errorf("Exempts(%q)=%v, want %v", e, got, want)
+		}
+	}
+}

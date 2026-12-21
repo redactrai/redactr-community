@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"net"
 	"os"
-	"slices"
+	"regexp"
 	"strings"
 )
 
@@ -138,17 +138,42 @@ func (a *Allowlist) Exempts(entry string) bool {
 			}
 			continue
 		}
-		// A glob: the entry must cover the fixed tail of the pattern.
+		// A glob: the entry must cover the tail of the pattern. Where it
+		// reaches a glob label it must give a label that the glob accepts and
+		// that looks like a region (us-east-1): then some host of the pattern
+		// ends with "."+entry. A service name such as s3 does not count.
 		pl, el := strings.Split(base, "."), strings.Split(e, ".")
 		if len(el) > len(pl) {
 			continue
 		}
-		tail := pl[len(pl)-len(el):]
-		if !strings.Contains(strings.Join(tail, "."), "*") && slices.Equal(tail, el) {
+		if tailCovered(pl[len(pl)-len(el):], el) {
 			return true
 		}
 	}
 	return false
+}
+
+var regionLabel = regexp.MustCompile(`^[a-z]{2,}(-[a-z]+)+-\d+$`)
+
+// tailCovered reports whether the entry labels el cover the pattern labels tail
+// (equal length): fixed labels are equal, glob labels hold a region.
+func tailCovered(tail, el []string) bool {
+	for i, t := range tail {
+		if !strings.Contains(t, "*") {
+			if t != el[i] {
+				return false
+			}
+			continue
+		}
+		if t == "*" && !regionLabel.MatchString(el[i]) {
+			return false
+		}
+		pre, suf, _ := strings.Cut(t, "*")
+		if len(el[i]) <= len(pre)+len(suf) || !strings.HasPrefix(el[i], pre) || !strings.HasSuffix(el[i], suf) {
+			return false
+		}
+	}
+	return true
 }
 
 // LoadAllowlist returns defaults plus any user entries in path (one host/line).
