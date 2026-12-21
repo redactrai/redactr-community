@@ -67,7 +67,7 @@ func TestASCIIValidPDFIsNotFake(t *testing.T) {
 
 // Trailing padding after %%EOF is common: the tail window is wide.
 func TestPDFWithPaddingAfterEOF(t *testing.T) {
-	raw := append([]byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3\nmail alice@example.com\n%%EOF\n"), bytes.Repeat([]byte{0}, 3000)...)
+	raw := append([]byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3\nmail alice@example.com\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n"), bytes.Repeat([]byte{0}, 3000)...)
 	if !validMedia(raw, false) {
 		t.Fatal("PDF with padding must be valid")
 	}

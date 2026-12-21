@@ -88,7 +88,7 @@ func realMediaFixtures() map[string][]byte {
 
 func finishFixture(name string, raw []byte) []byte {
 	if name == "pdf" {
-		return append(raw, []byte("\n%%EOF\n")...)
+		return append(raw, []byte("\n1 0 obj << >> endobj\nxref\ntrailer << >>\nstartxref\n9\n%%EOF\n")...)
 	}
 	return raw
 }

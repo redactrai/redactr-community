@@ -10,6 +10,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/redactrai/redactr-community/internal/scanner"
 )
@@ -274,22 +275,25 @@ func isMediaPayload(s string, declared bool) bool {
 func validMedia(raw []byte, declared bool) bool {
 	switch {
 	case bytes.HasPrefix(raw, []byte("\x89PNG\r\n\x1a\n")):
-		return validPNG(raw)
+		return validPNG(raw, declared)
 	case bytes.HasPrefix(raw, []byte("\xff\xd8\xff")):
-		return validJPEG(raw)
+		return validJPEG(raw, declared)
 	case bytes.HasPrefix(raw, []byte("GIF87a")), bytes.HasPrefix(raw, []byte("GIF89a")):
-		return validGIF(raw)
+		return validGIF(raw, declared)
 	case bytes.HasPrefix(raw, []byte("%PDF-")):
 		return validPDF(raw)
 	case len(raw) >= 12 && string(raw[:4]) == "RIFF" && riffForm(string(raw[8:12])):
 		// The chunk size covers the file after the first 8 bytes (plus 1 pad byte).
 		// A streamed file holds 0 or 0xFFFFFFFF there.
 		size := binary.LittleEndian.Uint32(raw[4:8])
-		sized := size == 0 || size == 0xffffffff || int(size)+8 == len(raw) || int(size)+9 == len(raw)
+		// A declared media type allows a wrong size (trailing bytes).
+		sized := size == 0 || size == 0xffffffff || int(size)+8 == len(raw) || int(size)+9 == len(raw) || declared
 		return sized && hasBinaryHead(raw, 12)
 	case len(raw) >= 14 && raw[0] == 'B' && raw[1] == 'M':
-		// BMP: the header holds the file size.
-		return int(binary.LittleEndian.Uint32(raw[2:6])) == len(raw) && hasMediaMagic(raw) && hasBinaryHead(raw, 2)
+		// BMP: the header holds the file size; a declared media type allows a
+		// wrong or zero size.
+		sized := int(binary.LittleEndian.Uint32(raw[2:6])) == len(raw) || declared
+		return sized && hasMediaMagic(raw) && hasBinaryHead(raw, 2)
 	case bytes.HasPrefix(raw, []byte("PK\x03\x04")):
 		return validZip(raw) && (declared || officeZip(raw)) && hasBinaryHead(raw, 4)
 	case bytes.HasPrefix(raw, []byte("II*\x00")), bytes.HasPrefix(raw, []byte("MM\x00*")):
@@ -314,7 +318,7 @@ func validMedia(raw []byte, declared bool) bool {
 		// A recognised container (mp4/mov/avif/heic, webm/mkv, ogg, mp3, flac,
 		// OLE, ...): media, whatever text its metadata holds. Only a start that
 		// is plain text after the magic is not a container.
-		return hasBinaryHead(raw, 8)
+		return hasBinaryHead(raw, 8) && mostlyBinary(raw, 8)
 	case declared && hasAudioSync(raw):
 		return hasBinaryHead(raw, 4)
 	case declared:
@@ -397,12 +401,38 @@ func looksLikeTextRun(raw []byte, minRun int) bool {
 	return check(len(raw))
 }
 
+// mostlyBinary reports that the 32 bytes after the first skip bytes are not
+// mostly text: at least 10 percent are control bytes or invalid UTF-8. Real
+// container fields (box sizes, flags) are binary; one stray NUL in prose is not
+// enough. Valid multi-byte UTF-8 counts as text.
+func mostlyBinary(raw []byte, skip int) bool {
+	if len(raw) <= skip {
+		return false
+	}
+	w := raw[skip:min(len(raw), skip+32)]
+	bin := 0
+	for i := 0; i < len(w); {
+		c := w[i]
+		if c >= 0x80 {
+			if r, n := utf8.DecodeRune(w[i:]); r != utf8.RuneError || n > 1 {
+				i += n
+				continue
+			}
+			bin++
+		} else if c < 0x20 && c != '\n' && c != '\r' && c != '\t' || c == 0x7f {
+			bin++
+		}
+		i++
+	}
+	return bin*100 >= len(w)*10
+}
+
 // riffForm reports a RIFF form type of a media file.
 func riffForm(s string) bool { return s == "WEBP" || s == "WAVE" || s == "AVI " }
 
 // validPNG checks the chunk structure. Text inside a chunk of a well-formed
 // image is not scanned: that is part of the accepted limit for containers.
-func validPNG(raw []byte) bool {
+func validPNG(raw []byte, lax bool) bool {
 	pos := 8
 	first := true
 	for pos+12 <= len(raw) {
@@ -425,13 +455,16 @@ func validPNG(raw []byte) bool {
 		}
 		pos += 12 + n
 		if string(typ) == "IEND" {
-			return !looksLikeText(raw[pos:])
+			return lax || !looksLikeText(raw[pos:])
 		}
 	}
 	return false
 }
 
-func validJPEG(raw []byte) bool {
+// validJPEG checks the marker structure. After the first EOI a trailer may hold
+// another JPEG (Ultra HDR / MPF) and metadata text; lax (a declared media type)
+// accepts any trailer, otherwise a trailer that is not a JPEG must not be text.
+func validJPEG(raw []byte, lax bool) bool {
 	pos := 2
 	for pos+2 <= len(raw) {
 		if raw[pos] != 0xff {
@@ -443,7 +476,11 @@ func validJPEG(raw []byte) bool {
 			pos++
 			continue
 		case m == 0xd9: // EOI
-			return !looksLikeText(raw[pos+2:])
+			trailer := raw[pos+2:]
+			if lax || len(trailer) == 0 || bytes.HasPrefix(trailer, []byte("\xff\xd8")) && validJPEG(trailer, true) {
+				return true
+			}
+			return !looksLikeText(trailer)
 		case m == 0x01 || m >= 0xd0 && m <= 0xd8:
 			pos += 2
 			continue
@@ -467,7 +504,7 @@ func validJPEG(raw []byte) bool {
 	return false
 }
 
-func validGIF(raw []byte) bool {
+func validGIF(raw []byte, lax bool) bool {
 	if len(raw) < 13 {
 		return false
 	}
@@ -488,7 +525,7 @@ func validGIF(raw []byte) bool {
 	for pos < len(raw) {
 		switch raw[pos] {
 		case 0x3b:
-			return !looksLikeText(raw[pos+1:])
+			return lax || !looksLikeText(raw[pos+1:])
 		case 0x21:
 			pos += 2
 			if !skipBlocks() {
@@ -520,8 +557,18 @@ var pdfHeader = regexp.MustCompile(`^%PDF-\d\.\d`)
 // a file after it.
 const pdfTail = 64 << 10
 
+// pdfObj matches an indirect object header ("1 0 obj").
+var pdfObj = regexp.MustCompile(`\d+\s+\d+\s+obj\b`)
+
+// validPDF needs the header, %%EOF in the tail and real structure: an object
+// pair and an xref, startxref or trailer keyword. Text between a magic and
+// %%EOF is not a PDF.
 func validPDF(raw []byte) bool {
-	return pdfHeader.Match(raw[:min(len(raw), 16)]) && bytes.Contains(raw[max(0, len(raw)-pdfTail):], []byte("%%EOF"))
+	if !pdfHeader.Match(raw[:min(len(raw), 16)]) || !bytes.Contains(raw[max(0, len(raw)-pdfTail):], []byte("%%EOF")) {
+		return false
+	}
+	return pdfObj.Match(raw) && bytes.Contains(raw, []byte("endobj")) &&
+		(bytes.Contains(raw, []byte("xref")) || bytes.Contains(raw, []byte("trailer")))
 }
 
 func validZip(raw []byte) bool {
