@@ -70,9 +70,6 @@ func skipClass(name string, o Options) string {
 	return classNone
 }
 
-// skipDir reports directories we never descend into, with the default options.
-func skipDir(name string) bool { return skipClass(name, Options{}) != classNone }
-
 // utf16BOM returns the byte order of a UTF-16 file: 1 little endian, 2 big
 // endian, 0 when b has no UTF-16 byte order mark.
 func utf16BOM(b []byte) int {
@@ -124,10 +121,26 @@ func encodeUTF16(s string, order int) []byte {
 // bytes by design and is text.
 func isBinary(head []byte) bool { return utf16BOM(head) == 0 && looksBinary(head) }
 
-// gitFileScanned reports whether a file inside a .git folder is read: the
-// config files (they can hold a token in a remote URL) and the hooks.
-// gitBulkDir names the folders in a .git folder that hold no config or hook.
-var gitBulkDir = map[string]bool{"objects": true, "refs": true, "logs": true, "lfs": true, "modules": true}
+// gitBulkDir names the folders in a git folder (the .git folder or one of its
+// .git/modules/<name> folders) that hold no config or hook.
+var gitBulkDir = map[string]bool{"objects": true, "refs": true, "logs": true, "lfs": true}
+
+// gitBulkPath reports whether path is a bulk folder of the .git folder gitRoot
+// or of a submodule folder below gitRoot/modules. A git folder holds a HEAD file.
+func gitBulkPath(gitRoot, path string) bool {
+	if !gitBulkDir[filepath.Base(path)] {
+		return false
+	}
+	parent := filepath.Dir(path)
+	if parent == gitRoot {
+		return true
+	}
+	if rel, err := filepath.Rel(filepath.Join(gitRoot, "modules"), parent); err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(parent, "HEAD"))
+	return err == nil
+}
 
 // gitAncestor returns the nearest .git folder above path.
 func gitAncestor(path string) string {
@@ -151,6 +164,8 @@ func inGitDir(path string) bool {
 	return false
 }
 
+// gitFileScanned reports whether a file inside a .git folder is read: the
+// config files (they can hold a token in a remote URL) and the hooks.
 func gitFileScanned(path string) bool {
 	base := filepath.Base(path)
 	if base == "config" || base == "config.worktree" {
@@ -211,7 +226,7 @@ type textFile struct {
 // linkCovered reports whether the link at path hides no text from a walk of
 // root: it leads to something inside root and outside the skipped folders, or to
 // what the walk never reads, such as a binary file or a device.
-func linkCovered(root, path string) bool {
+func linkCovered(root, path string, opts Options) bool {
 	resolve := func(p string) (string, error) {
 		abs, err := filepath.Abs(p)
 		if err != nil {
@@ -246,7 +261,9 @@ func linkCovered(root, path string) bool {
 	if !info.IsDir() {
 		rel = filepath.Dir(rel)
 	}
-	return !slices.ContainsFunc(strings.Split(rel, string(filepath.Separator)), skipDir)
+	return !slices.ContainsFunc(strings.Split(rel, string(filepath.Separator)), func(name string) bool {
+		return skipClass(name, opts) != classNone
+	})
 }
 
 // walk calls fn for every text file under root that is safe to read and rewrite.
@@ -284,7 +301,7 @@ func walk(root string, opts Options, scanGit bool, fn func(textFile) error, fail
 		}
 		if d.IsDir() {
 			if path != real {
-				if gitRoot != "" && path != gitRoot && filepath.Dir(path) == gitRoot && gitBulkDir[d.Name()] {
+				if gitRoot != "" && path != gitRoot && gitBulkPath(gitRoot, path) {
 					return fs.SkipDir // objects and refs hold nothing that is scanned
 				}
 				if class := skipClass(d.Name(), opts); class != classNone {
@@ -311,7 +328,7 @@ func walk(root string, opts Options, scanGit bool, fn func(textFile) error, fail
 		}
 		if !d.Type().IsRegular() {
 			// A symlink is not followed: it could point outside root.
-			if d.Type()&fs.ModeSymlink != 0 && !linkCovered(real, path) {
+			if d.Type()&fs.ModeSymlink != 0 && !linkCovered(real, path, opts) {
 				link(shown)
 			}
 			return nil
