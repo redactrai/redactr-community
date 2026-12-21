@@ -56,9 +56,9 @@ func TestE2E_Strict(t *testing.T) {
 		header map[string]string
 		reason string
 	}{
-		"encoding":  {"xx", map[string]string{"Content-Encoding": "br"}, "Content-Encoding"},
-		"not json":  {"password=hunter2hunter2", nil, "not JSON"},
-		"multipart": {"--b\r\n\r\nx\r\n--b--", map[string]string{"Content-Type": "multipart/form-data; boundary=b"}, "multipart"},
+		"encoding":  {"xx", map[string]string{"Content-Encoding": "compress"}, "Content-Encoding"},
+		"not json":  {"\x00\x01\xff\xfe", nil, "binary body"},
+		"multipart": {"--b\r\n\r\nx\r\n--b--", map[string]string{"Content-Type": "multipart/form-data"}, "multipart"},
 		"websocket": {"", websocketHeader, "websocket"},
 	} {
 		method := http.MethodPost
@@ -78,10 +78,10 @@ func TestE2E_Strict(t *testing.T) {
 	}
 	for name, header := range map[string]map[string]string{
 		"not json":  nil,
-		"multipart": {"Content-Type": "multipart/form-data; boundary=b"},
-		"encoding":  {"Content-Encoding": "br"},
+		"multipart": {"Content-Type": "multipart/form-data"},
+		"encoding":  {"Content-Encoding": "compress"},
 	} {
-		resp, _, hit := send(t, http.MethodGet, "password=hunter2hunter2", header)
+		resp, _, hit := send(t, http.MethodGet, "\x00\x01\xff\xfe", header)
 		if resp.StatusCode != http.StatusForbidden || hit {
 			t.Errorf("get with a %s body: status %d, upstream hit %v", name, resp.StatusCode, hit)
 		}

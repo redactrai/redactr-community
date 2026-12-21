@@ -478,6 +478,9 @@ func runDoctor() {
 		fmt.Printf("  %-30s %s\n", host, probeResult(resp))
 		_ = resp.Body.Close()
 	}
+	fmt.Println()
+	fmt.Println("note: a request body that redactr cannot read (binary data, an unknown Content-Encoding or charset, a body over 100 MB when decoded) passes unchanged.")
+	fmt.Println("      Its response carries X-Redactr-Status: passthrough. Set REDACTR_STRICT=1 to block such requests.")
 }
 
 func warnLink(path string) {
