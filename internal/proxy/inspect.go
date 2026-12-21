@@ -79,7 +79,7 @@ func (h *bodyHandler) inspectEntity(header http.Header, body []byte, depth int) 
 	// With n > 0 and err != nil the body was scanned as far as possible: the
 	// redacted bytes are returned together with the reason it is incomplete.
 	header.Del("Content-Encoding")
-	return out, n, nil
+	return out, n, err
 }
 
 func splitMediaType(ct string) (string, map[string]string) {
@@ -249,6 +249,9 @@ func toUTF8(b []byte, charset string) (string, func(string) ([]byte, error), err
 			}
 		default:
 			e, err := htmlindex.Get(cs)
+			if err == nil && e == encoding.Replacement { // decodes everything to U+FFFD
+				err = errors.New("replacement charset")
+			}
 			if err != nil {
 				return "", nil, errors.New("unsupported charset " + charset + ": not inspected")
 			}
@@ -263,7 +266,8 @@ func toUTF8(b []byte, charset string) (string, func(string) ([]byte, error), err
 		return "", nil, err
 	}
 	back := func(s string) ([]byte, error) {
-		out, err := enc.NewEncoder().Bytes([]byte(s))
+		// A character that the charset lacks becomes an HTML escape: no error.
+		out, err := encoding.HTMLEscapeUnsupported(enc.NewEncoder()).Bytes([]byte(s))
 		if err != nil {
 			return nil, err
 		}
@@ -293,6 +297,7 @@ func (h *bodyHandler) multipart(body []byte, boundary string, depth int) ([]byte
 		return body, 0, err
 	}
 	total := 0
+	var incomplete error // the first part that could not be inspected fully
 	for {
 		part, err := mr.NextRawPart() // raw: keeps Content-Transfer-Encoding as sent
 		if err == io.EOF {
@@ -305,12 +310,24 @@ func (h *bodyHandler) multipart(body []byte, boundary string, depth int) ([]byte
 		if err != nil {
 			return body, 0, err
 		}
-		nb, n, err := h.inspectEntity(http.Header(part.Header), pb, depth+1)
-		if errors.Is(err, errBinary) {
-			nb, n, err = pb, 0, nil
+		var nb []byte
+		var n int
+		switch cte := strings.ToLower(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding"))); cte {
+		case "base64", "quoted-printable":
+			nb, err = pb, errors.New("part with Content-Transfer-Encoding "+cte+": not inspected")
+		default:
+			nb, n, err = h.inspectEntity(http.Header(part.Header), pb, depth+1)
 		}
-		if err != nil {
-			return body, 0, err
+		if errors.Is(err, errBinary) {
+			err = nil
+		}
+		if err != nil { // keep this part as sent, scan the others, report it
+			if incomplete == nil {
+				incomplete = err
+			}
+			if n == 0 {
+				nb = pb
+			}
 		}
 		w, err := mw.CreatePart(part.Header)
 		if err != nil {
@@ -325,16 +342,16 @@ func (h *bodyHandler) multipart(body []byte, boundary string, depth int) ([]byte
 		return body, 0, err
 	}
 	if total == 0 {
-		return body, 0, nil
+		return body, 0, incomplete
 	}
-	return out.Bytes(), total, nil
+	return out.Bytes(), total, incomplete
 }
 
 var errMultipart = errors.New("multipart body: not inspected")
 
 var (
 	exemptPrefixes = []string{"x-amz-", "x-goog-", "x-ms-", "x-stainless-", "sec-", "anthropic-", "openai-", "x-ratelimit-"}
-	exemptContains = []string{"key", "token", "auth", "secret", "signature", "credential", "session", "cookie", "password"}
+	exemptContains = []string{"key", "token", "auth", "secret", "signature", "credential", "session", "cookie", "password", "jwt", "assertion", "oidc"}
 )
 
 // exemptHeader reports whether a header carries a credential or a value that
@@ -363,7 +380,8 @@ func exemptHeader(name string) bool {
 // authParams are query parameters that carry a credential for the provider.
 var authParams = map[string]bool{
 	"key": true, "api_key": true, "api-key": true, "apikey": true, "x-api-key": true,
-	"x-goog-api-key": true, "access_token": true, "token": true, "auth": true, "authorization": true,
+	"x-goog-api-key": true, "access_token": true, "id_token": true, "refresh_token": true,
+	"client_secret": true, "code": true, "sas_token": true, "token": true, "auth": true, "authorization": true,
 }
 
 // signedParams mark a URL whose query is covered by a signature.
@@ -379,7 +397,9 @@ var signedParams = map[string]bool{
 func (h *bodyHandler) scanRequestMeta(req *http.Request) int {
 	n := 0
 	if u := req.URL; u != nil {
-		n += h.scanPath(u)
+		if !signedQuery(u.RawQuery) { // a signature may cover the path as well
+			n += h.scanPath(u)
+		}
 		n += h.scanQuery(u)
 	}
 	for name, vals := range req.Header {
@@ -417,6 +437,20 @@ func (h *bodyHandler) scanPath(u *url.URL) int {
 		u.Path, u.RawPath = p, esc
 	}
 	return n
+}
+
+// signedQuery reports a query that carries a signature parameter.
+func signedQuery(raw string) bool {
+	for _, p := range strings.Split(raw, "&") {
+		k, _, _ := strings.Cut(p, "=")
+		if dk, err := url.QueryUnescape(k); err == nil {
+			k = dk
+		}
+		if signedParams[strings.ToLower(k)] {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *bodyHandler) scanQuery(u *url.URL) int {

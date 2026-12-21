@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Only a whole-string base64 that starts with media magic bytes is opaque.
+// Only a whole-string base64 that validates as a known media format (or a declared type with no readable text) is opaque.
 // Member names and media types decide nothing.
 func TestHandleBody_OpaqueMediaTable(t *testing.T) {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }

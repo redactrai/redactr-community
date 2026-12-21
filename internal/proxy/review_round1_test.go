@@ -1,0 +1,99 @@
+package proxy
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/redactrai/redactr-community/internal/scanner"
+)
+
+// Opaque ids and metadata must reach the provider unchanged.
+func TestReview_IdsAndMetadataUnchanged(t *testing.T) {
+	uid := "user_" + strings.Repeat("9f2c4e7a", 8) + "_account_5b1c0f7e-1d2a-4c3b-8e9f-0a1b2c3d4e5f_session_7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d"
+	for _, body := range []string{
+		`{"model":"claude-sonnet-4-5-20250929","metadata":{"user_id":"` + uid + `"},"messages":[{"role":"user","content":"hi"}]}`,
+		`{"assistant_id":"asst_Zq8wXv2LmT9kPd4Rt7Yb","thread_id":"thread_Zq8wXv2LmT9kPd4Rt7Yb","messages":[]}`,
+		`{"custom_id":"req-Zq8wXv2LmT9kPd4Rt7Yb","body":{"model":"gpt-4o-2024-08-06","messages":[{"role":"user","content":"hi"}]}}`,
+	} {
+		if out := redactBody(t, body); out != body {
+			t.Errorf("rewritten:\n in: %s\nout: %s", body, out)
+		}
+	}
+}
+
+// A credential in a tool definition is still redacted.
+func TestReview_ToolCredentialRedacted(t *testing.T) {
+	out := redactBody(t, `{"tools":[{"name":"x","description":"e.g. AKIAIOSFODNN7EXAMPLE"}],"messages":[]}`)
+	if strings.Contains(out, "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("credential kept: %s", out)
+	}
+}
+
+func TestReview_MultipartPartialFailureKeepsRedactions(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	body := "--b\r\nContent-Type: text/plain\r\n\r\nAKIAIOSFODNN7EXAMPLE\r\n" +
+		"--b\r\nContent-Type: text/plain\r\nContent-Encoding: compress\r\n\r\nxx\r\n--b--\r\n"
+	hdr := http.Header{"Content-Type": {"multipart/form-data; boundary=b"}}
+	out, n, err := h.inspect(hdr, []byte(body))
+	if n == 0 || err == nil {
+		t.Fatalf("want redaction and an incomplete error, got n=%d err=%v", n, err)
+	}
+	if strings.Contains(string(out), "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("secret forwarded: %s", out)
+	}
+}
+
+func TestReview_TransferEncodedPartReported(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	body := "--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\nQUtJQUlPU0ZPRE5ON0VYQU1QTEU=\r\n--b--\r\n"
+	hdr := http.Header{"Content-Type": {"multipart/form-data; boundary=b"}}
+	if _, _, err := h.inspect(hdr, []byte(body)); err == nil {
+		t.Error("a base64 part must be reported as not inspected")
+	}
+}
+
+func TestReview_ReplacementCharsetRejected(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	for _, cs := range []string{"iso-2022-kr", "hz-gb-2312", "replacement"} {
+		hdr := http.Header{"Content-Type": {"text/plain; charset=" + cs}}
+		if _, _, err := h.inspect(hdr, []byte("password=hunter2hunter2 AKIAIOSFODNN7EXAMPLE")); err == nil {
+			t.Errorf("charset %s: want an error, got none", cs)
+		}
+	}
+}
+
+func TestReview_TruncatedJSONWithHitIsIncomplete(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	hdr := http.Header{"Content-Type": {"application/json"}}
+	out, n, err := h.inspect(hdr, []byte(`{"messages":[{"content":"AKIAIOSFODNN7EXAMPLE `))
+	if n == 0 || err == nil || strings.Contains(string(out), "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("n=%d err=%v out=%s", n, err, out)
+	}
+}
+
+func TestReview_SignedURLAndJWTHeadersUntouched(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	jwt := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+	u, _ := url.Parse("https://x.example/AKIAIOSFODNN7EXAMPLE/o?X-Amz-Signature=abc&id_token=" + jwt)
+	req := &http.Request{URL: u, Header: http.Header{
+		"X-Amzn-Oidc-Data": {jwt}, "Authorization": {"Bearer " + jwt},
+	}}
+	want := u.String()
+	if n := h.scanRequestMeta(req); n != 0 {
+		t.Errorf("redactions: %d", n)
+	}
+	if u.String() != want || req.Header.Get("X-Amzn-Oidc-Data") != jwt || req.Header.Get("Authorization") != "Bearer "+jwt {
+		t.Errorf("request changed: %s %v", u, req.Header)
+	}
+}
+
+func TestReview_ShiftJISReencodeNoError(t *testing.T) {
+	h := newBodyHandler(scanner.New())
+	hdr := http.Header{"Content-Type": {"text/plain; charset=shift_jis"}}
+	out, n, err := h.inspect(hdr, []byte("AKIAIOSFODNN7EXAMPLE \xff"))
+	if err != nil || n == 0 || strings.Contains(string(out), "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("n=%d err=%v out=%q", n, err, out)
+	}
+}

@@ -279,26 +279,33 @@ func validMedia(raw []byte, declared bool) bool {
 		return validPDF(raw)
 	case len(raw) >= 12 && string(raw[:4]) == "RIFF" && strings.Contains("WEBP WAVE AVI ", string(raw[8:12])):
 		// The chunk size covers the file after the first 8 bytes (plus 1 pad byte).
-		size := int(binary.LittleEndian.Uint32(raw[4:8]))
-		return size+8 == len(raw) || size+9 == len(raw)
+		// A streamed file holds 0 or 0xFFFFFFFF there.
+		size := binary.LittleEndian.Uint32(raw[4:8])
+		sized := size == 0 || size == 0xffffffff || int(size)+8 == len(raw) || int(size)+9 == len(raw)
+		return sized && !looksLikeText(raw[12:])
 	case len(raw) >= 14 && raw[0] == 'B' && raw[1] == 'M':
 		// BMP: the header holds the file size. Pixel data may look like text.
-		return int(binary.LittleEndian.Uint32(raw[2:6])) == len(raw) && hasMediaMagic(raw)
+		return int(binary.LittleEndian.Uint32(raw[2:6])) == len(raw) && hasMediaMagic(raw) && !looksLikeText(raw[14:])
 	case bytes.HasPrefix(raw, []byte("PK\x03\x04")):
 		return declared && validZip(raw)
 	case bytes.HasPrefix(raw, []byte("II*\x00")), bytes.HasPrefix(raw, []byte("MM\x00*")):
 		// TIFF: the first directory must lie inside the data. Pixels may look like text.
-		var off uint32
-		if raw[0] == 'I' && len(raw) >= 8 {
-			off = binary.LittleEndian.Uint32(raw[4:8])
-		} else if len(raw) >= 8 {
-			off = binary.BigEndian.Uint32(raw[4:8])
+		if len(raw) < 8 {
+			return false
 		}
-		return off >= 8 && int(off)+2 <= len(raw)
+		var order binary.ByteOrder = binary.BigEndian
+		if raw[0] == 'I' {
+			order = binary.LittleEndian
+		}
+		off := order.Uint32(raw[4:8])
+		return off >= 8 && int(off)+2 <= len(raw) && !looksLikeText(raw[8:])
 	case bytes.HasPrefix(raw, []byte("\x00\x00\x01\x00")):
 		// ICO: a small image count, and the first entry inside the data.
-		return len(raw) >= 22 && binary.LittleEndian.Uint16(raw[4:6]) > 0 && binary.LittleEndian.Uint16(raw[4:6]) < 256 &&
-			int(binary.LittleEndian.Uint32(raw[18:22])) < len(raw)
+		if len(raw) < 22 {
+			return false
+		}
+		count := binary.LittleEndian.Uint16(raw[4:6])
+		return count > 0 && count < 256 && int(binary.LittleEndian.Uint32(raw[18:22])) < len(raw) && !looksLikeText(raw[22:])
 	case hasMediaMagic(raw), declared && hasAudioSync(raw), declared:
 		// Other compressed containers (audio, video, OLE): no readable text run.
 		return !looksLikeText(raw)
@@ -709,7 +716,7 @@ var settingMembers = map[string]bool{
 	"thinking": true, "reasoning": true, "stream_options": true, "toolConfig": true, "tool_config": true,
 	"generationConfig": true, "generation_config": true, "safetySettings": true, "safety_settings": true,
 	"cachedContent": true, "cache_control": true, "container": true, "betas": true, "include": true,
-	"modalities": true, "audio": true, "web_search_options": true, "audio_config": true,
+	"metadata": true, "modalities": true, "audio": true, "web_search_options": true, "audio_config": true,
 }
 
 // Top-level members that name a model or a version. They are never user text, and
@@ -718,6 +725,8 @@ var skippedMembers = map[string]bool{
 	"model": true, "anthropic_version": true, "anthropic_beta": true, "service_tier": true,
 	"previous_response_id": true, "conversation": true, "custom_id": true, "id": true,
 	"model_version": true, "modelVersion": true, "responseId": true,
+	"user_id": true, "session_id": true, "thread_id": true, "assistant_id": true, "run_id": true,
+	"prompt_cache_key": true, "safety_identifier": true, "vector_store_ids": true,
 }
 
 // request redacts the string members of one API request object. Message content
@@ -756,6 +765,8 @@ func (r *redactor) request(n *node, top bool) {
 					r.request(item, false)
 				}
 			}
+		case key == "body": // a wrapped batch item: {"custom_id": ..., "body": {...}}
+			r.request(kid, false)
 		case skippedMembers[key] || isOpaque(key):
 		case settingMembers[key]:
 			r.credWalk(kid, key)
