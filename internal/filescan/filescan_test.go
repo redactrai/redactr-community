@@ -25,7 +25,7 @@ func TestScan_findsSecretsInDotEnv(t *testing.T) {
 	}
 
 	sc := scanner.New()
-	findings, err := filescan.Scan(tmp, sc)
+	findings, err := filescan.Scan(tmp, sc, func(string) {})
 	if err != nil {
 		t.Fatalf("Scan returned error: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestScan_FindsEnvSecrets(t *testing.T) {
 	}
 
 	sc := scanner.New()
-	findings, err := filescan.Scan(tmp, sc)
+	findings, err := filescan.Scan(tmp, sc, func(string) {})
 	if err != nil {
 		t.Fatalf("Scan returned error: %v", err)
 	}
@@ -106,5 +106,25 @@ func TestRedactFile_removesSecretsAndPreservesStructure(t *testing.T) {
 	// File should still contain other non-secret lines
 	if !strings.Contains(content, "DEBUG=true") {
 		t.Error("non-secret line 'DEBUG=true' was removed by redaction")
+	}
+}
+
+// One secret is one finding: Scan counts what --redact rewrites.
+func TestScan_OverlapIsOneFinding(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmp, ".env"), []byte("SECRET_KEY=AKIAIOSFODNN7EXAMPLE\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sc := scanner.New()
+	findings, err := filescan.Scan(tmp, sc, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := filescan.RedactTree(tmp, sc, func(string, int) {}, func(string, int) {}, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != n {
+		t.Errorf("Scan found %d, redact wrote %d: %v", len(findings), n, findings)
 	}
 }

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"net"
 	"os"
 	"strings"
 )
@@ -27,18 +28,22 @@ func NewAllowlist(hosts []string) *Allowlist {
 	for _, h := range hosts {
 		h = strings.TrimSpace(strings.ToLower(h))
 		if h != "" && !strings.HasPrefix(h, "#") {
-			ps = append(ps, h)
+			ps = append(ps, hostOnly(h))
 		}
 	}
 	return &Allowlist{patterns: ps}
 }
 
+// hostOnly drops the port and the brackets of an IPv6 address. A bare IPv6
+// address has no port, so its last colon is part of the host.
 func hostOnly(hostport string) string {
 	h := strings.ToLower(hostport)
-	if i := strings.LastIndex(h, ":"); i != -1 {
-		h = h[:i]
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
 	}
-	return h
+	return strings.TrimSuffix(h, ".") // "api.openai.com." is the same host
 }
 
 func (a *Allowlist) Match(hostport string) bool {
@@ -49,6 +54,21 @@ func (a *Allowlist) Match(hostport string) bool {
 				return true
 			}
 		} else if host == p {
+			return true
+		}
+	}
+	return false
+}
+
+// Exempts reports whether a NO_PROXY entry would send traffic for an
+// allow-listed host around the proxy: "*", such a host, or a domain above one.
+func (a *Allowlist) Exempts(entry string) bool {
+	e := strings.TrimPrefix(strings.TrimPrefix(hostOnly(strings.TrimSpace(entry)), "*"), ".")
+	if strings.TrimSpace(entry) == "*" || a.Match(e) {
+		return true
+	}
+	for _, p := range a.patterns {
+		if strings.HasSuffix("."+strings.TrimPrefix(p, "*."), "."+e) {
 			return true
 		}
 	}

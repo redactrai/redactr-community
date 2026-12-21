@@ -6,3 +6,8 @@ node_modules/
 .wrangler/
 # generated Windows resource (icon) — produced in the release pipeline
 *.syso
+
+# local research, reports and design notes: never publish
+research_notes/
+reports/
+docs/superpowers/

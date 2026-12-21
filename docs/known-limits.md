@@ -1,0 +1,66 @@
+# Known limits of secret detection
+
+These cases are known and deliberate. Do not rely on `redactr` for them.
+
+The keyword rules are the same as in the previous release. Extensions of them
+caused too many false positives and were removed.
+
+## Not detected
+
+A value in this list is still redacted if another rule (e-mail, high entropy and
+so on) matches it.
+
+- A quoted key, as in JSON or YAML: `"password": "..."`. In the tool input and
+  output that the proxy reads, the member name is used and the value is redacted.
+- Keys that end in `_PASS`, such as `DB_PASS=...`.
+- Database URLs with the schemes `postgresql`, `mongodb+srv`, `rediss`, `amqps`
+  or `scheme+driver`, and passwords in URLs that are not `http` or `https`.
+- Passwords in `.netrc` files, and passwords given to `curl -u` or `--user`.
+- A password in prose ("the password is ...", "passcode is ..."). Only `password: ...` and `password=...` forms, with the keyword `passcode` too, are redacted.
+- Student and registration numbers.
+- A short or low-entropy session or cookie value.
+- Of a password with spaces, only the first word is redacted, also when a member
+  name in tool data marks it.
+- A URL password that starts with a format slot or variable, or that is only `*`.
+- A URL password that starts with digits then `/`, `?` or `#`, such as `https://deploy:7#Gx9kQ2@host.com`: the digits read as a port, so the first characters of the password leak.
+
+## Redacted although it is not a secret
+
+`redactr scan --redact` rewrites these, so review the diff afterwards.
+
+- References and code, such as `password=${DB_PASSWORD}` or `os.getenv(...)`.
+- Counts and types, such as `max_tokens: 128000` or `token_type=Bearer_token`.
+- A shell working directory, such as `PWD=/home/a`.
+- An empty assignment takes the next line: `DB_PASSWORD=` then `DB_HOST=db`.
+
+## Redacted too much
+
+- A keyword match includes the key name, not only the value.
+- A database connection-string match runs to the next white space.
+
+## Proxy
+
+- The proxy does not scan `encrypted_*`, `signature`, `*Signature`,
+  `*_signature` and `reasoning_opaque` string members: a change makes the
+  provider reject the request.
+- Plain-HTTP requests to hosts that are not on the allowlist (for example a LAN
+  gateway) have their JSON bodies redacted. Other bodies pass, also with
+  `REDACTR_STRICT=1`. `redactr run` and `shell` do not add a `NO_PROXY` entry for
+  loopback: a client sends `http://localhost:4000` to the proxy unless your own
+  `NO_PROXY` names it.
+- In a fetchable URL member (`image_url`, `url`, `file_uri` and so on) only the
+  password in `user:pass@host` is redacted. A secret in the query, such as
+  `sig=`, `token=` or `access_token=`, is not: a change would break a signed
+  (presigned or SAS) URL.
+- A passphrase of capitalised words and a number joined by `-` or `_`, such as
+  `Summer-Holiday-Paris-2024`, is redacted. A passphrase of lower-case words, or
+  words with `.` or `/`, is not found by the entropy rule: it reads as code.
+- Many HTTP clients (Go's `net/http` for one) never send `localhost` or loopback
+  addresses to a proxy, also after `redactr allow localhost`.
+
+## Detection service (`redactr serve`)
+
+- The score of a finding is the same for every rule (1.0). A score per rule is not planned.
+- The `Containerfile` base image is not pinned by digest.
+- The service has no authentication.
+- A request time budget is checked between rules and words. One regex pass over a very large text cannot be stopped in the middle; pathological ad-hoc patterns on a 20 MB text can hold a slot longer than 30 s. Run `redactr serve` on loopback or behind an authenticated gateway.
