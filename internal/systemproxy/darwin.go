@@ -11,9 +11,30 @@ import (
 	"strings"
 )
 
+// runNS runs networksetup and returns its output. Tests replace it.
+var runNS = func(args ...string) ([]byte, error) {
+	return exec.Command("networksetup", args...).Output()
+}
+
+// noBypassMarker is what networksetup prints when a service has no bypass list.
+const noBypassMarker = "aren't any"
+
+// parseBypassOutput parses the output of networksetup -getproxybypassdomains.
+func parseBypassOutput(output string) []string {
+	var out []string
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.Contains(line, noBypassMarker) {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
 // listServices returns the active (non-disabled) network service names.
 func listServices() ([]string, error) {
-	out, err := exec.Command("networksetup", "-listallnetworkservices").Output()
+	out, err := runNS("-listallnetworkservices")
 	if err != nil {
 		return nil, fmt.Errorf("networksetup -listallnetworkservices: %w", err)
 	}
@@ -59,19 +80,32 @@ func parseProxyOutput(output string) (enabled bool, host string, port int) {
 func readServiceState(svc string) (serviceState, error) {
 	ss := serviceState{Name: svc}
 
-	httpsOut, err := exec.Command("networksetup", "-getsecurewebproxy", svc).Output()
+	httpsOut, err := runNS("-getsecurewebproxy", svc)
 	if err != nil {
 		return ss, fmt.Errorf("getsecurewebproxy %q: %w", svc, err)
 	}
 	ss.HTTPSEnabled, ss.HTTPSHost, ss.HTTPSPort = parseProxyOutput(string(httpsOut))
 
-	httpOut, err := exec.Command("networksetup", "-getwebproxy", svc).Output()
+	httpOut, err := runNS("-getwebproxy", svc)
 	if err != nil {
 		return ss, fmt.Errorf("getwebproxy %q: %w", svc, err)
 	}
 	ss.HTTPEnabled, ss.HTTPHost, ss.HTTPPort = parseProxyOutput(string(httpOut))
 
+	// The bypass list is user data: setOS overwrites it, so save it.
+	// A failed read leaves BypassSaved false: the proxy still sets and reverts.
+	if bypassOut, err := runNS("-getproxybypassdomains", svc); err == nil {
+		ss.BypassDomains = parseBypassOutput(string(bypassOut))
+		ss.BypassSaved = true
+	}
+
 	return ss, nil
+}
+
+// run runs networksetup and drops its output.
+func run(args ...string) error {
+	_, err := runNS(args...)
+	return err
 }
 
 func setOS(host string, port int, statePath string) error {
@@ -100,14 +134,14 @@ func setOS(host string, port int, statePath string) error {
 	}
 	portStr := strconv.Itoa(port)
 	for _, svc := range svcs {
-		if err := exec.Command("networksetup", "-setsecurewebproxy", svc, host, portStr).Run(); err != nil {
+		if err := run("-setsecurewebproxy", svc, host, portStr); err != nil {
 			return fmt.Errorf("setsecurewebproxy %q: %w", svc, err)
 		}
-		if err := exec.Command("networksetup", "-setwebproxy", svc, host, portStr).Run(); err != nil {
+		if err := run("-setwebproxy", svc, host, portStr); err != nil {
 			return fmt.Errorf("setwebproxy %q: %w", svc, err)
 		}
-		if err := exec.Command("networksetup", "-setproxybypassdomains", svc,
-			"localhost", "127.0.0.1", "::1", "*.local", "169.254/16").Run(); err != nil {
+		if err := run("-setproxybypassdomains", svc,
+			"localhost", "127.0.0.1", "::1", "*.local", "169.254/16"); err != nil {
 			return fmt.Errorf("setproxybypassdomains %q: %w", svc, err)
 		}
 	}
@@ -129,28 +163,38 @@ func revertOS(statePath string) error {
 		// Revert HTTPS
 		if ss.HTTPSEnabled && ss.HTTPSHost != "" {
 			portStr := strconv.Itoa(ss.HTTPSPort)
-			if err := exec.Command("networksetup", "-setsecurewebproxy", svc, ss.HTTPSHost, portStr).Run(); err != nil {
+			if err := run("-setsecurewebproxy", svc, ss.HTTPSHost, portStr); err != nil {
 				if firstErr == nil {
 					firstErr = fmt.Errorf("setsecurewebproxy %q: %w", svc, err)
 				}
 			}
 		} else {
-			if err := exec.Command("networksetup", "-setsecurewebproxystate", svc, "off").Run(); err != nil {
+			if err := run("-setsecurewebproxystate", svc, "off"); err != nil {
 				if firstErr == nil {
 					firstErr = fmt.Errorf("setsecurewebproxystate %q off: %w", svc, err)
 				}
 			}
 		}
+		// Restore the bypass list. A snapshot from an older version has none: leave the list as it is.
+		if ss.BypassSaved {
+			list := ss.BypassDomains
+			if len(list) == 0 {
+				list = []string{"Empty"} // networksetup's word for "clear the list"
+			}
+			if err := run(append([]string{"-setproxybypassdomains", svc}, list...)...); err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("setproxybypassdomains %q: %w", svc, err)
+			}
+		}
 		// Revert HTTP
 		if ss.HTTPEnabled && ss.HTTPHost != "" {
 			portStr := strconv.Itoa(ss.HTTPPort)
-			if err := exec.Command("networksetup", "-setwebproxy", svc, ss.HTTPHost, portStr).Run(); err != nil {
+			if err := run("-setwebproxy", svc, ss.HTTPHost, portStr); err != nil {
 				if firstErr == nil {
 					firstErr = fmt.Errorf("setwebproxy %q: %w", svc, err)
 				}
 			}
 		} else {
-			if err := exec.Command("networksetup", "-setwebproxystate", svc, "off").Run(); err != nil {
+			if err := run("-setwebproxystate", svc, "off"); err != nil {
 				if firstErr == nil {
 					firstErr = fmt.Errorf("setwebproxystate %q off: %w", svc, err)
 				}
@@ -169,7 +213,7 @@ func isSetOS(host string, port int) (bool, error) {
 		return false, err
 	}
 	for _, svc := range svcs {
-		out, err := exec.Command("networksetup", "-getsecurewebproxy", svc).Output()
+		out, err := runNS("-getsecurewebproxy", svc)
 		if err != nil {
 			continue
 		}

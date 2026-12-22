@@ -45,7 +45,9 @@ Other commands:
 
 On **Windows or Linux** (or to install manually on macOS), grab a binary for your OS and chip from the **[Releases page](https://github.com/redactrai/redactr-community/releases)** — `.zip` for Windows (x64), `.tar.gz` for Linux (x64/arm64) and macOS. Each release ships SHA-256 checksums.
 
-Set `REDACTR_STRICT=1` where the proxy starts to refuse (HTTP 403) requests to allow-listed hosts that it cannot inspect (unknown encoding, non-JSON, multipart, WebSocket) instead of passing them through. Plain-HTTP requests to other hosts have their JSON bodies redacted; the proxy refuses them (HTTP 403) only when it cannot read the body, as for every host. With `REDACTR_STRICT=1` set, `run`, `shell` and `enable` do not use a running proxy that is not strict.
+Set `REDACTR_STRICT=1` where the proxy starts to refuse (HTTP 403) requests to allow-listed hosts that it cannot inspect (unknown encoding, WebSocket, a body it cannot read) instead of passing them through. Plain-HTTP requests to other hosts have their JSON bodies redacted; the proxy refuses them (HTTP 403) only when it cannot read the body, as for every host. With `REDACTR_STRICT=1` set, `run`, `shell` and `enable` do not use a running proxy that is not strict.
+
+Requests to AWS hosts (amazonaws.com) signed with AWS Signature V4 (Bedrock) pass unredacted with `X-Redactr-Status: passthrough`, because a redaction would break the signature. Strict mode refuses them. See [docs/known-limits.md](docs/known-limits.md).
 
 ## Corporate root CAs
 redactr verifies the certificate of each upstream server and `https://` proxy. If your network

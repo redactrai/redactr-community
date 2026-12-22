@@ -29,3 +29,15 @@ func TestLoadOrCreateAndIssue(t *testing.T) {
 		t.Fatalf("expected idempotent load, err=%v", err)
 	}
 }
+
+// The CA signs leaf certificates only; it must not be able to sign a sub-CA.
+func TestCAPathLenIsZero(t *testing.T) {
+	dir := t.TempDir()
+	ca, err := GenerateCA(filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ca.Cert.MaxPathLen != 0 || !ca.Cert.MaxPathLenZero {
+		t.Fatalf("MaxPathLen=%d MaxPathLenZero=%v, want 0/true", ca.Cert.MaxPathLen, ca.Cert.MaxPathLenZero)
+	}
+}
